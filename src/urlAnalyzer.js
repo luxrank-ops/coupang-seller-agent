@@ -1,0 +1,598 @@
+import {
+  assessResaleMargin,
+  calculateSafePrice,
+  DEFAULT_COUPANG_FEE_RATE,
+} from "../public/lib/margin.js";
+import { generateProductSeo } from "./prompt.js";
+import { getDomeggookItem, SourcingError } from "./sourcing.js";
+import { BLOCK_WORDS, REVIEW_WORDS } from "./trending.js";
+
+const FETCH_TIMEOUT_MS = 10000;
+const MAX_HTML_BYTES = 512_000;
+
+const PRIVATE_HOST_PATTERNS = [
+  /^localhost$/i,
+  /^127\./,
+  /^10\./,
+  /^192\.168\./,
+  /^169\.254\./,
+  /^0\.0\.0\.0$/,
+  /^172\.(1[6-9]|2\d|3[0-1])\./,
+  /^\[?::1\]?$/,
+  /^\[?fc/i,
+  /^\[?fd/i,
+  /^\[?fe80/i,
+  /\.local$/i,
+  /\.internal$/i,
+];
+
+export function validateProductUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed)
+    throw new SourcingError("분석할 상품 URL을 입력해주세요.", 400);
+  if (trimmed.length > 2048)
+    throw new SourcingError("URL은 2,048자 이내로 입력해주세요.", 400);
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new SourcingError(
+      "올바른 URL 형식이 아닙니다. https://로 시작하는 주소를 입력해주세요.",
+      400,
+    );
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
+    throw new SourcingError("http:// 또는 https:// 주소만 지원합니다.", 400);
+  const host = parsed.hostname.toLowerCase();
+  if (!host || PRIVATE_HOST_PATTERNS.some((re) => re.test(host)))
+    throw new SourcingError("내부 네트워크 주소는 분석할 수 없습니다.", 400);
+  return parsed.toString();
+}
+
+export function detectSourceFromUrl(urlString) {
+  const parsed = new URL(urlString);
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname;
+
+  if (host === "domeggook.com" || host.endsWith(".domeggook.com")) {
+    const queryNo = parsed.searchParams.get("no");
+    const pathMatch = path.match(/\/(\d{5,12})(?:\/|$)/);
+    const itemNo = queryNo && /^\d{4,12}$/.test(queryNo) ? queryNo : pathMatch?.[1] || "";
+    return {
+      sourceId: "domeggook",
+      sourceName: "도매꾹",
+      sku: itemNo,
+    };
+  }
+  if (host === "ownerclan.com" || host.endsWith(".ownerclan.com")) {
+    const selfcode = parsed.searchParams.get("selfcode") || "";
+    return {
+      sourceId: "ownerclan",
+      sourceName: "오너클랜",
+      sku: selfcode,
+    };
+  }
+  if (host === "onchannel.co.kr" || host.endsWith(".onchannel.co.kr")) {
+    const code =
+      parsed.searchParams.get("prd_code") ||
+      parsed.searchParams.get("p_code") ||
+      "";
+    return {
+      sourceId: "onchannel",
+      sourceName: "온채널",
+      sku: code,
+    };
+  }
+  if (host === "coupang.com" || host.endsWith(".coupang.com")) {
+    const match = path.match(/\/products\/(\d+)/);
+    return {
+      sourceId: "coupang",
+      sourceName: "쿠팡",
+      sku: match?.[1] || "",
+    };
+  }
+  if (host === "smartstore.naver.com" || host === "brand.naver.com") {
+    const match = path.match(/\/products\/(\d+)/);
+    return {
+      sourceId: "smartstore",
+      sourceName: "네이버 스마트스토어",
+      sku: match?.[1] || "",
+    };
+  }
+  return {
+    sourceId: "external",
+    sourceName: host.replace(/^www\./, ""),
+    sku: "",
+  };
+}
+
+function decodeHtmlEntities(text) {
+  return String(text || "")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parsePriceNumber(raw) {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const cleaned = String(raw).replace(/[^\d.]/g, "");
+  if (!cleaned) return null;
+  const num = Math.round(Number(cleaned));
+  if (!Number.isFinite(num) || num <= 0 || num > 100_000_000) return null;
+  return num;
+}
+
+function resolveUrl(candidate, baseUrl) {
+  const trimmed = String(candidate || "").trim();
+  if (!trimmed) return "";
+  try {
+    const resolved = new URL(trimmed, baseUrl);
+    if (resolved.protocol === "https:" || resolved.protocol === "http:")
+      return resolved.toString();
+  } catch {
+    /* ignore invalid image URL */
+  }
+  return "";
+}
+
+function extractMetaMap(html) {
+  const map = new Map();
+  const metaRegex = /<meta\s+[^>]*>/gi;
+  let match;
+  while ((match = metaRegex.exec(html)) !== null) {
+    const tag = match[0];
+    const keyMatch = tag.match(/(?:property|name|itemprop)\s*=\s*["']([^"']+)["']/i);
+    const contentMatch = tag.match(/content\s*=\s*["']([^"']*)["']/i);
+    if (keyMatch && contentMatch) {
+      const key = keyMatch[1].toLowerCase().trim();
+      if (!map.has(key)) map.set(key, decodeHtmlEntities(contentMatch[1]));
+    }
+  }
+  return map;
+}
+
+function findProductJsonLd(node) {
+  if (!node || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findProductJsonLd(item);
+      if (found) return found;
+    }
+    return null;
+  }
+  const type = node["@type"];
+  const isProduct =
+    type === "Product" ||
+    (Array.isArray(type) && type.includes("Product"));
+  if (isProduct) return node;
+  if (Array.isArray(node["@graph"])) {
+    return findProductJsonLd(node["@graph"]);
+  }
+  return null;
+}
+
+function extractJsonLdProduct(html) {
+  const scriptRegex =
+    /<script[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let match;
+  while ((match = scriptRegex.exec(html)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1].trim());
+      const product = findProductJsonLd(parsed);
+      if (product) return product;
+    } catch {
+      /* skip malformed JSON-LD */
+    }
+  }
+  return null;
+}
+
+export function parseHtmlProductMeta(html, pageUrl) {
+  const text = String(html || "").slice(0, MAX_HTML_BYTES);
+  const meta = extractMetaMap(text);
+  const ld = extractJsonLdProduct(text);
+
+  const titleTagMatch = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const titleTag = titleTagMatch ? decodeHtmlEntities(titleTagMatch[1]) : "";
+
+  const name = decodeHtmlEntities(
+    ld?.name ||
+      meta.get("og:title") ||
+      meta.get("twitter:title") ||
+      titleTag ||
+      "",
+  ).slice(0, 160);
+
+  const description = decodeHtmlEntities(
+    ld?.description ||
+      meta.get("og:description") ||
+      meta.get("description") ||
+      "",
+  ).slice(0, 500);
+
+  const rawImage = Array.isArray(ld?.image)
+    ? ld.image[0]
+    : typeof ld?.image === "object"
+      ? ld.image?.url
+      : ld?.image || meta.get("og:image") || meta.get("twitter:image") || "";
+  const imageUrl = resolveUrl(rawImage, pageUrl);
+
+  const offers = Array.isArray(ld?.offers) ? ld.offers[0] : ld?.offers;
+  const ldPrice = parsePriceNumber(offers?.price ?? offers?.lowPrice);
+  const metaPrice = parsePriceNumber(
+    meta.get("product:sale_price:amount") ||
+      meta.get("product:price:amount") ||
+      meta.get("og:price:amount") ||
+      meta.get("price"),
+  );
+
+  // itemprop="price" fallback in body
+  let itemPropPrice = null;
+  if (!ldPrice && !metaPrice) {
+    const ipMatch = text.match(
+      /itemprop\s*=\s*["']price["'][^>]*(?:content|value)\s*=\s*["']([^"']+)["']/i,
+    );
+    if (ipMatch) itemPropPrice = parsePriceNumber(ipMatch[1]);
+  }
+
+  const wholesalePrice = ldPrice ?? metaPrice ?? itemPropPrice ?? null;
+  const category = decodeHtmlEntities(
+    typeof ld?.category === "string"
+      ? ld.category
+      : meta.get("product:category") || "",
+  ).slice(0, 100);
+  const sku = decodeHtmlEntities(ld?.sku || ld?.mpn || "").slice(0, 64);
+
+  return {
+    name,
+    description,
+    imageUrl,
+    wholesalePrice,
+    shippingFee: null,
+    category,
+    sku,
+  };
+}
+
+function keywordHits(text, words) {
+  const lowered = String(text || "").toLocaleLowerCase("ko-KR");
+  if (!lowered) return [];
+  return words.filter((word) =>
+    lowered.includes(word.toLocaleLowerCase("ko-KR")),
+  );
+}
+
+function parseOptionalMoney(value) {
+  if (value === undefined || value === null || String(value).trim() === "")
+    return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0 || num > 100_000_000) return null;
+  return Math.round(num);
+}
+
+function parseRate(value, fallback) {
+  if (value === undefined || value === null || String(value).trim() === "")
+    return fallback;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  const rate = num > 1 ? num / 100 : num;
+  return rate >= 0 && rate < 1 ? rate : fallback;
+}
+
+export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
+  const fetcher = options.fetcher || fetch;
+  const normalizedUrl = validateProductUrl(input.url);
+  const detected = detectSourceFromUrl(normalizedUrl);
+
+  let extracted = {
+    name: "",
+    description: "",
+    imageUrl: "",
+    wholesalePrice: null,
+    shippingFee: null,
+    minOrder: 1,
+    category: "",
+    sku: detected.sku,
+    stock: null,
+    inStock: null,
+  };
+  let extractionMethod = "html";
+  let fetchWarning = "";
+
+  // 1) 도매꾹 API 키가 설정되어 있고 상품번호가 있으면 공식 상세 API를 우선 조회한다.
+  if (
+    detected.sourceId === "domeggook" &&
+    detected.sku &&
+    env.DOMEGGOOK_API_KEY
+  ) {
+    try {
+      const detail = await getDomeggookItem(env, detected.sku, { fetcher });
+      const item = detail.item || {};
+      extracted = {
+        name: item.name || "",
+        description: "",
+        imageUrl: item.imageUrl || "",
+        wholesalePrice: item.wholesalePrice ?? null,
+        shippingFee: item.shippingFee ?? null,
+        minOrder: item.minOrder ?? 1,
+        category: item.categoryName || "",
+        sku: item.sku || detected.sku,
+        stock: item.stock ?? null,
+        inStock: item.inStock ?? null,
+      };
+      extractionMethod = "domeggook_api";
+    } catch (err) {
+      fetchWarning =
+        "도매꾹 상세 API 조회에 실패해 웹페이지 메타 정보로 대체했습니다.";
+    }
+  }
+
+  // 2) API 조회를 하지 않았거나 상품명을 못 가져왔으면 웹페이지 HTML에서 메타 정보를 추출한다.
+  if (!extracted.name) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const response = await fetcher(normalizedUrl, {
+        method: "GET",
+        redirect: "follow",
+        signal: controller.signal,
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (compatible; CoupangSellerAgent/1.1; +https://github.com/luxrank-ops/coupang-seller-agent)",
+          Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.5",
+        },
+      });
+      if (!response.ok) {
+        fetchWarning = `상품 페이지 응답 오류(HTTP ${response.status}). 아래 입력칸에서 상품명·공급가를 직접 보완해 마진 분석과 등록을 진행할 수 있습니다.`;
+      } else {
+        const html = await response.text();
+        const meta = parseHtmlProductMeta(html, normalizedUrl);
+        extracted = {
+          ...extracted,
+          name: meta.name || extracted.name,
+          description: meta.description || extracted.description,
+          imageUrl: meta.imageUrl || extracted.imageUrl,
+          wholesalePrice: meta.wholesalePrice ?? extracted.wholesalePrice,
+          shippingFee: meta.shippingFee ?? extracted.shippingFee,
+          category: meta.category || extracted.category,
+          sku: meta.sku || extracted.sku,
+        };
+        extractionMethod = "html";
+      }
+    } catch (err) {
+      fetchWarning =
+        err?.name === "AbortError"
+          ? "상품 페이지 응답 시간이 초과되었습니다. 상품명과 공급가를 직접 입력해 계속 진행할 수 있습니다."
+          : "상품 페이지를 불러오지 못했습니다(접근 차단 또는 네트워크 오류). 상품명과 공급가를 직접 입력해 계속 진행할 수 있습니다.";
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 3) 사용자가 함께 전달한 값(수정값)이 있으면 우선 반영한다.
+  const name =
+    typeof input.name === "string" && input.name.trim()
+      ? input.name.trim().slice(0, 160)
+      : extracted.name;
+  const category =
+    typeof input.category === "string" && input.category.trim()
+      ? input.category.trim().slice(0, 100)
+      : extracted.category;
+  const description =
+    typeof input.description === "string" && input.description.trim()
+      ? input.description.trim().slice(0, 2000)
+      : extracted.description;
+  const imageUrl =
+    typeof input.imageUrl === "string" && input.imageUrl.trim()
+      ? resolveUrl(input.imageUrl, normalizedUrl)
+      : extracted.imageUrl;
+
+  const overrideWholesale = parseOptionalMoney(input.wholesalePrice);
+  const overrideShipping = parseOptionalMoney(input.shippingFee);
+  const marketPrice = parseOptionalMoney(input.marketPrice);
+
+  const wholesalePrice =
+    overrideWholesale !== null ? overrideWholesale : extracted.wholesalePrice;
+  const shippingFee =
+    overrideShipping !== null ? overrideShipping : extracted.shippingFee;
+
+  const targetMarginRate = parseRate(
+    input.targetMarginRate,
+    Number(env.DEFAULT_TARGET_MARGIN || 0.3),
+  );
+  const coupangFeeRate = parseRate(
+    input.coupangFeeRate,
+    Number(env.DEFAULT_COUPANG_FEE || DEFAULT_COUPANG_FEE_RATE),
+  );
+
+  // 4) 자동 마진 계산
+  const effectiveShipping = shippingFee !== null ? shippingFee : 3000;
+  const shippingAssumed = shippingFee === null;
+  let margin = null;
+  if (wholesalePrice !== null) {
+    try {
+      margin = calculateSafePrice(
+        wholesalePrice,
+        effectiveShipping,
+        targetMarginRate,
+        coupangFeeRate,
+      );
+    } catch {
+      margin = null;
+    }
+  }
+
+  const resale =
+    wholesalePrice !== null && marketPrice !== null
+      ? assessResaleMargin({
+          wholesalePrice,
+          shippingFee: effectiveShipping,
+          marketPrice,
+          coupangFeeRate,
+        })
+      : null;
+
+  // 5) 상품 리스크 & 등록 가능 여부 분석
+  const blockedWords = keywordHits(name, BLOCK_WORDS);
+  const reviewWords = keywordHits(name, REVIEW_WORDS);
+
+  const checks = [
+    {
+      key: "name",
+      label: "상품명 추출",
+      ok: Boolean(name),
+      note: name ? "확인됨" : "상품명을 직접 입력해주세요",
+    },
+    {
+      key: "price",
+      label: "공급가(도매가) 확인",
+      ok: wholesalePrice !== null,
+      note:
+        wholesalePrice !== null
+          ? `${wholesalePrice.toLocaleString("ko-KR")}원`
+          : "페이지에서 가격을 찾지 못했습니다(로그인 필요 또는 동적 로딩)",
+    },
+    {
+      key: "shipping",
+      label: "배송비 확인",
+      ok: !shippingAssumed,
+      note: shippingAssumed
+        ? "미확인(기본 3,000원으로 임시 계산됨)"
+        : `${shippingFee.toLocaleString("ko-KR")}원`,
+    },
+    {
+      key: "compliance",
+      label: "지재권·금지어 점검",
+      ok: blockedWords.length === 0,
+      note:
+        blockedWords.length > 0
+          ? `차단 키워드 감지: ${blockedWords.join(", ")}`
+          : reviewWords.length > 0
+            ? `인증·주의 키워드: ${reviewWords.join(", ")}`
+            : "특이사항 없음",
+    },
+    {
+      key: "resale",
+      label: "쿠팡 최저가 역마진 점검",
+      ok: resale ? !resale.isLoss : true,
+      note: resale
+        ? resale.isLoss
+          ? `역마진(${resale.netProfit.toLocaleString("ko-KR")}원) — 등록 차단`
+          : `최저가 -100원 기준 순마진 ${resale.netProfit.toLocaleString("ko-KR")}원 (${resale.marginRate}%)`
+        : "쿠팡 최저가를 입력하면 역마진 여부를 자동 판정합니다",
+    },
+    {
+      key: "image",
+      label: "대표 이미지",
+      ok: Boolean(imageUrl),
+      note: imageUrl ? "이미지 URL 추출됨" : "대표 이미지 URL 확인 필요",
+    },
+  ];
+
+  let readiness = "ready";
+  let summary = "마진과 기본 조건을 통과해 쿠팡 등록을 바로 진행할 수 있습니다.";
+  if (blockedWords.length > 0) {
+    readiness = "blocked";
+    summary = `지재권·금지어(${blockedWords.join(", ")})가 감지되어 등록을 차단했습니다.`;
+  } else if (resale?.isLoss) {
+    readiness = "blocked";
+    summary = `쿠팡 최저가 -100원 기준 역마진(${resale.netProfit.toLocaleString("ko-KR")}원)이라 등록을 차단했습니다.`;
+  } else if (
+    !name ||
+    wholesalePrice === null ||
+    shippingAssumed ||
+    reviewWords.length > 0 ||
+    resale?.verdict === "thin"
+  ) {
+    readiness = "review";
+    summary =
+      !name || wholesalePrice === null
+        ? "페이지에서 일부 정보를 자동으로 읽지 못했습니다. 누락된 값을 입력하면 바로 등록할 수 있습니다."
+        : reviewWords.length > 0
+          ? `인증·주의 키워드(${reviewWords.join(", ")})를 확인한 뒤 등록하세요.`
+          : resale?.verdict === "thin"
+            ? "쿠팡 최저가 기준 순마진율이 5% 미만입니다. 판매가와 원가를 다시 확인하세요."
+            : "배송비가 기본값(3,000원)으로 계산되었습니다. 실제 배송비를 확인한 뒤 등록하세요.";
+  }
+
+  // 6) 쿠팡 SEO 자동 초안 생성
+  let seo = null;
+  if (name) {
+    try {
+      const generated = await generateProductSeo(
+        { name, category, description },
+        env,
+        fetcher,
+      );
+      if (generated?.result) {
+        seo = {
+          ...generated.result,
+          seoProductName:
+            generated.result.productName ||
+            generated.result.seoProductName ||
+            "",
+          mode: generated.mode,
+          note: generated.note,
+        };
+      }
+    } catch {
+      seo = null;
+    }
+  }
+
+  return {
+    ok: true,
+    url: normalizedUrl,
+    sourceId: detected.sourceId,
+    sourceName: detected.sourceName,
+    extractionMethod,
+    fetchWarning: fetchWarning || null,
+    product: {
+      name,
+      category,
+      description,
+      imageUrl,
+      sku: extracted.sku || "",
+      wholesalePrice,
+      shippingFee,
+      effectiveShipping,
+      shippingAssumed,
+      minOrder: extracted.minOrder,
+      stock: extracted.stock,
+      inStock: extracted.inStock,
+      url: normalizedUrl,
+      sourceId: detected.sourceId,
+      sourceName: detected.sourceName,
+    },
+    margin,
+    resale,
+    settings: {
+      targetMarginRate,
+      coupangFeeRate,
+      marketPrice,
+    },
+    analysis: {
+      readiness,
+      canRegister: readiness !== "blocked" && Boolean(name) && wholesalePrice !== null,
+      summary,
+      blockedWords,
+      reviewWords,
+      checks,
+    },
+    seo,
+  };
+}

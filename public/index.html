@@ -41,6 +41,11 @@
             >NEW</span
           >
         </button>
+        <button class="nav-item" data-view="onestop">
+          <span data-icon="link"></span>URL 원스톱<span class="nav-new"
+            >ONE</span
+          >
+        </button>
         <button class="nav-item" data-view="trending">
           <span data-icon="flame"></span>급등 상품<span class="nav-new">HOT</span>
         </button>
@@ -364,6 +369,190 @@
                 정산·광고비·반품비 등은 제외되며 실제 이익을 보장하지 않습니다.
               </p>
             </section>
+          </div>
+        </section>
+
+        <section id="oneStopView" hidden aria-labelledby="oneStopHeading">
+          <div class="onestop-hero">
+            <div class="eyebrow">
+              <span class="eyebrow-line"></span>ONE-STOP URL ANALYZER
+            </div>
+            <h1 id="oneStopHeading">
+              URL 하나로 분석부터 쿠팡 등록까지<span class="accent-dot">.</span>
+            </h1>
+            <p class="onestop-subtitle">
+              도매꾹·오너클랜·온채널 또는 일반 상품 URL을 넣으면 상품 정보 추출,
+              자동 마진 계산, 역마진·금지어 분석, 쿠팡 SEO 초안 생성과 WING 등록까지
+              한 번에 처리합니다.
+            </p>
+            <form id="oneStopForm" class="onestop-form" novalidate>
+              <div class="onestop-url-row">
+                <label class="sr-only" for="oneStopUrlInput">상품 URL</label>
+                <input
+                  id="oneStopUrlInput"
+                  name="url"
+                  type="url"
+                  class="onestop-url-input"
+                  placeholder="https://domeggook.com/12345678 또는 도매몰·쇼핑몰 상품 URL을 붙여넣으세요"
+                  autocomplete="off"
+                  required
+                />
+                <button
+                  type="submit"
+                  id="oneStopAnalyzeBtn"
+                  class="button button-primary onestop-submit-btn"
+                >
+                  <span data-icon="sparkles"></span>자동 분석 시작
+                </button>
+              </div>
+              <div class="onestop-options-row">
+                <label class="onestop-opt-field">
+                  <span>쿠팡 최저가 (원, 선택)</span>
+                  <input
+                    id="oneStopMarketPriceInput"
+                    name="marketPrice"
+                    type="number"
+                    min="0"
+                    max="100000000"
+                    step="100"
+                    placeholder="역마진 자동 판정용"
+                  />
+                </label>
+                <label class="onestop-opt-field">
+                  <span>목표 마진율 (%)</span>
+                  <input
+                    id="oneStopTargetMarginInput"
+                    name="targetMarginRate"
+                    type="number"
+                    min="0"
+                    max="85"
+                    step="1"
+                    value="30"
+                  />
+                </label>
+                <label class="onestop-opt-field">
+                  <span>쿠팡 수수료율 (%)</span>
+                  <input
+                    id="oneStopFeeRateInput"
+                    name="coupangFeeRate"
+                    type="number"
+                    min="0"
+                    max="50"
+                    step="0.1"
+                    value="10.8"
+                  />
+                </label>
+              </div>
+            </form>
+            <div id="oneStopError" class="alert alert-danger" role="alert" hidden></div>
+          </div>
+
+          <div id="oneStopResult" class="onestop-result" hidden>
+            <div id="oneStopBanner" class="onestop-banner" role="status"></div>
+            <div id="oneStopFetchWarning" class="alert alert-warning" hidden></div>
+
+            <div class="onestop-grid">
+              <div class="onestop-col">
+                <div class="onestop-card">
+                  <div class="onestop-card-header">
+                    <h2>추출된 상품 정보</h2>
+                    <span id="oneStopSourceBadge" class="onestop-source-badge"></span>
+                  </div>
+                  <div class="onestop-preview-row">
+                    <div id="oneStopImagePreview" class="onestop-image-box">
+                      <span class="onestop-image-empty">이미지 없음</span>
+                    </div>
+                    <div class="onestop-preview-meta">
+                      <label class="onestop-field">
+                        <span>상품명 *</span>
+                        <input id="oneStopName" type="text" maxlength="160" placeholder="상품명을 입력하세요" />
+                      </label>
+                      <div class="onestop-field-row">
+                        <label class="onestop-field">
+                          <span>공급가 / 도매가 (원) *</span>
+                          <input id="oneStopWholesale" type="number" min="0" max="100000000" step="100" placeholder="예: 12000" />
+                        </label>
+                        <label class="onestop-field">
+                          <span>공급사 배송비 (원)</span>
+                          <input id="oneStopShipping" type="number" min="0" max="100000000" step="100" placeholder="미확인 시 3000" />
+                        </label>
+                      </div>
+                      <div class="onestop-field-row">
+                        <label class="onestop-field">
+                          <span>쿠팡 최저가 (원, 선택)</span>
+                          <input id="oneStopMarketPrice" type="number" min="0" max="100000000" step="100" placeholder="최저가 -100원 역마진 판정" />
+                        </label>
+                        <label class="onestop-field">
+                          <span>카테고리명</span>
+                          <input id="oneStopCategory" type="text" maxlength="100" placeholder="예: 생활용품" />
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="onestop-field-row" style="margin-top: 12px;">
+                    <label class="onestop-field">
+                      <span>대표 이미지 URL</span>
+                      <input id="oneStopImageUrl" type="url" placeholder="https://..." />
+                    </label>
+                    <label class="onestop-field">
+                      <span>쿠팡 노출 카테고리 코드 (WING 등록용)</span>
+                      <input id="oneStopCategoryCode" type="text" inputmode="numeric" placeholder="예: 77836 (선택)" />
+                    </label>
+                  </div>
+                  <label class="onestop-field" style="margin-top: 12px;">
+                    <span>상품 설명 / 메모</span>
+                    <textarea id="oneStopDescription" rows="3" maxlength="2000" placeholder="상세 설명이나 특징을 입력하세요"></textarea>
+                  </label>
+                </div>
+
+                <div class="onestop-card">
+                  <div class="onestop-card-header">
+                    <h2>자동 분석 체크리스트</h2>
+                  </div>
+                  <ul id="oneStopChecks" class="onestop-checks"></ul>
+                </div>
+              </div>
+
+              <div class="onestop-col">
+                <div class="onestop-card">
+                  <div class="onestop-card-header">
+                    <h2>자동 마진 계산 결과</h2>
+                    <span id="oneStopMarginBadge" class="onestop-badge"></span>
+                  </div>
+                  <div id="oneStopMarginSummary" class="onestop-margin-grid"></div>
+                  <div id="oneStopResaleBox" class="onestop-resale-box" hidden></div>
+                </div>
+
+                <div class="onestop-card">
+                  <div class="onestop-card-header">
+                    <h2>쿠팡 SEO 자동 초안</h2>
+                    <button type="button" id="oneStopApplySeoBtn" class="button button-quiet button-sm">
+                      추천 상품명 적용
+                    </button>
+                  </div>
+                  <div id="oneStopSeoBody" class="onestop-seo-body"></div>
+                </div>
+
+                <div class="onestop-card onestop-register-card">
+                  <div class="onestop-card-header">
+                    <h2>원스톱 등록</h2>
+                  </div>
+                  <label class="onestop-field">
+                    <span>최종 쿠팡 판매가 (원) *</span>
+                    <input id="oneStopFinalSalePrice" type="number" min="100" max="100000000" step="100" />
+                  </label>
+                  <div class="onestop-action-buttons">
+                    <button type="button" id="oneStopAddToPrepBtn" class="button button-secondary">
+                      <span data-icon="bag"></span>판매 준비함에 담기
+                    </button>
+                    <button type="button" id="oneStopRegisterBtn" class="button button-primary">
+                      <span data-icon="arrow-up-right"></span>쿠팡 WING 바로 등록
+                    </button>
+                  </div>
+                  <div id="oneStopRegisterStatus" class="onestop-register-status" hidden></div>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 

@@ -27,6 +27,7 @@ import {
   wingConfigured,
   wingNotes,
 } from "./wing.js";
+import { analyzeProductUrl } from "./urlAnalyzer.js";
 
 const jsonHeaders = {
   "Content-Type": "application/json; charset=utf-8",
@@ -149,6 +150,7 @@ export default {
         "/api/agents/run": "POST",
         "/api/agents/runs": "MULTI",
         "/api/wing/status": "GET",
+        "/api/analyze-url": "POST",
         "/api/generate-seo": "POST",
         "/api/register-product": "POST",
       };
@@ -342,6 +344,12 @@ export default {
                 : "최저가 -100원에서도 흑자입니다."
             : "쿠팡 최저가·공급가·배송비를 모두 확인해야 판정할 수 있습니다(추정하지 않음).",
         });
+      }
+
+      if (url.pathname === "/api/analyze-url") {
+        const body = await readJson(request);
+        const result = await analyzeProductUrl(env, body);
+        return json(result);
       }
 
       if (url.pathname === "/api/register-product") {

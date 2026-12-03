@@ -4512,3 +4512,363 @@ body:has(dialog[open]) {
   opacity: 1;
   cursor: not-allowed;
 }
+
+/* ── URL 원스톱 분석 & 등록 ─────────────────────────────────────────────── */
+.onestop-hero {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 28px;
+  box-shadow: var(--shadow);
+  margin-bottom: 20px;
+}
+.onestop-hero h1 {
+  margin: 8px 0 10px;
+  font-size: clamp(1.5rem, 2.6vw, 2rem);
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.onestop-subtitle {
+  margin: 0 0 20px;
+  color: var(--secondary);
+  line-height: 1.6;
+  max-width: 720px;
+}
+.onestop-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.onestop-url-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.onestop-url-input {
+  flex: 1 1 320px;
+  min-height: 48px;
+  padding: 0 16px;
+  border: 1.5px solid var(--control-border);
+  border-radius: 12px;
+  font-size: 0.98rem;
+  color: var(--ink);
+  background: var(--surface);
+}
+.onestop-url-input:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-color: var(--primary);
+}
+.onestop-submit-btn {
+  min-height: 48px;
+  padding: 0 22px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.onestop-options-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+}
+.onestop-opt-field,
+.onestop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: var(--secondary);
+  font-weight: 600;
+}
+.onestop-opt-field input,
+.onestop-field input,
+.onestop-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  border: 1px solid var(--control-border);
+  border-radius: 10px;
+  font-size: 0.92rem;
+  font-family: inherit;
+  color: var(--ink);
+  background: var(--surface);
+}
+.onestop-opt-field input:focus,
+.onestop-field input:focus,
+.onestop-field textarea:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  border-color: var(--primary);
+}
+.onestop-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  margin-bottom: 16px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.onestop-banner.ready {
+  background: var(--success-light);
+  border-color: #b7e4d3;
+  color: var(--green);
+}
+.onestop-banner.review {
+  background: #fef8eb;
+  border-color: #f0d7a3;
+  color: var(--warning);
+}
+.onestop-banner.blocked {
+  background: #fdf0f3;
+  border-color: #f2bcc8;
+  color: var(--danger);
+}
+.onestop-banner-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.85);
+  white-space: nowrap;
+}
+.onestop-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 18px;
+  align-items: start;
+}
+.onestop-col {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.onestop-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 20px;
+  box-shadow: var(--shadow);
+}
+.onestop-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.onestop-card-header h2 {
+  margin: 0;
+  font-size: 1.04rem;
+  color: var(--ink);
+}
+.onestop-source-badge,
+.onestop-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: var(--primary-light);
+  color: var(--primary);
+}
+.onestop-badge.good {
+  background: var(--success-light);
+  color: var(--green);
+}
+.onestop-badge.warn {
+  background: #fef8eb;
+  color: var(--warning);
+}
+.onestop-badge.bad {
+  background: #fdf0f3;
+  color: var(--danger);
+}
+.onestop-preview-row {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+.onestop-image-box {
+  width: 112px;
+  height: 112px;
+  flex: 0 0 112px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--background);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.onestop-image-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.onestop-image-empty {
+  font-size: 0.78rem;
+  color: var(--muted);
+  text-align: center;
+  padding: 8px;
+}
+.onestop-preview-meta {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.onestop-field-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.onestop-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.onestop-check-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--background);
+  font-size: 0.88rem;
+}
+.onestop-check-item.ok .onestop-check-dot {
+  color: var(--green);
+  font-weight: 700;
+}
+.onestop-check-item.fail .onestop-check-dot {
+  color: var(--danger);
+  font-weight: 700;
+}
+.onestop-check-note {
+  color: var(--muted);
+  font-size: 0.82rem;
+  text-align: right;
+}
+.onestop-margin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.onestop-metric {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--background);
+}
+.onestop-metric-label {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.onestop-metric-value {
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+.onestop-metric-value.profit {
+  color: var(--green);
+}
+.onestop-metric-value.loss {
+  color: var(--danger);
+}
+.onestop-resale-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+.onestop-resale-box.profit {
+  background: var(--success-light);
+  border-color: #b7e4d3;
+  color: var(--green);
+}
+.onestop-resale-box.thin {
+  background: #fef8eb;
+  border-color: #f0d7a3;
+  color: var(--warning);
+}
+.onestop-resale-box.loss {
+  background: #fdf0f3;
+  border-color: #f2bcc8;
+  color: var(--danger);
+}
+.onestop-seo-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 0.88rem;
+  color: var(--secondary);
+}
+.onestop-seo-title {
+  font-weight: 700;
+  color: var(--ink);
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--background);
+}
+.onestop-seo-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.onestop-seo-tag {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--primary-light);
+  color: var(--primary);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.onestop-action-buttons {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.onestop-action-buttons .button {
+  flex: 1 1 160px;
+  justify-content: center;
+}
+.onestop-register-status {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  background: var(--background);
+  color: var(--ink);
+}
+.onestop-register-status.ok {
+  background: var(--success-light);
+  color: var(--green);
+}
+.onestop-register-status.error {
+  background: #fdf0f3;
+  color: var(--danger);
+}
+@media (max-width: 960px) {
+  .onestop-grid {
+    grid-template-columns: 1fr;
+  }
+  .onestop-preview-row {
+    flex-direction: column;
+  }
+  .onestop-field-row {
+    grid-template-columns: 1fr;
+  }
+}
+
