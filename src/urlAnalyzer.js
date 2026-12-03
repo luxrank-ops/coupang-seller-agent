@@ -3,6 +3,8 @@ import {
   calculateSafePrice,
   DEFAULT_COUPANG_FEE_RATE,
 } from "../public/lib/margin.js";
+import { recommendCoupangCategory } from "../public/lib/categories.js";
+import { buildDetailHtml } from "../public/lib/detailBuilder.js";
 import { generateProductSeo } from "./prompt.js";
 import { getDomeggookItem, SourcingError } from "./sourcing.js";
 import { BLOCK_WORDS, REVIEW_WORDS } from "./trending.js";
@@ -308,6 +310,7 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
     sku: detected.sku,
     stock: null,
     inStock: null,
+    options: [],
   };
   let extractionMethod = "html";
   let fetchWarning = "";
@@ -332,6 +335,7 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
         sku: item.sku || detected.sku,
         stock: item.stock ?? null,
         inStock: item.inStock ?? null,
+        options: Array.isArray(item.options) ? item.options : [],
       };
       extractionMethod = "domeggook_api";
     } catch (err) {
@@ -410,14 +414,23 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
   const shippingFee =
     overrideShipping !== null ? overrideShipping : extracted.shippingFee;
 
+  // 3.5) 쿠팡 카테고리 및 표준 수수료율 자동 추천
+  const recommendedCategory = recommendCoupangCategory(name, category);
+  const explicitFee =
+    input.coupangFeeRate !== undefined &&
+    input.coupangFeeRate !== null &&
+    String(input.coupangFeeRate).trim() !== "";
+
   const targetMarginRate = parseRate(
     input.targetMarginRate,
     Number(env.DEFAULT_TARGET_MARGIN || 0.3),
   );
-  const coupangFeeRate = parseRate(
-    input.coupangFeeRate,
-    Number(env.DEFAULT_COUPANG_FEE || DEFAULT_COUPANG_FEE_RATE),
-  );
+  const coupangFeeRate = explicitFee
+    ? parseRate(
+        input.coupangFeeRate,
+        Number(env.DEFAULT_COUPANG_FEE || DEFAULT_COUPANG_FEE_RATE),
+      )
+    : recommendedCategory.feeRate;
 
   // 4) 자동 마진 계산
   const effectiveShipping = shippingFee !== null ? shippingFee : 3000;
@@ -435,6 +448,60 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
       margin = null;
     }
   }
+
+  // 4.5) 옵션별 원가 및 마진 자동 매핑
+  const rawOptions = Array.isArray(input.options)
+    ? input.options
+    : extracted.options;
+  const mappedOptions = (Array.isArray(rawOptions) ? rawOptions : [])
+    .slice(0, 50)
+    .map((opt) => {
+      const optName = String(opt?.name || opt?.value || "").trim().slice(0, 100);
+      if (!optName) return null;
+      const addPrice = Number.isFinite(Number(opt?.addPrice))
+        ? Math.round(Number(opt.addPrice))
+        : 0;
+      const optWholesale =
+        Number.isFinite(Number(opt?.wholesalePrice)) && Number(opt.wholesalePrice) >= 0
+          ? Math.round(Number(opt.wholesalePrice))
+          : wholesalePrice !== null
+            ? Math.max(0, wholesalePrice + addPrice)
+            : null;
+      const stock =
+        opt?.stock !== null && opt?.stock !== undefined && Number.isFinite(Number(opt.stock))
+          ? Math.max(0, Math.round(Number(opt.stock)))
+          : null;
+      const inStock =
+        typeof opt?.inStock === "boolean"
+          ? opt.inStock
+          : stock !== null
+            ? stock > 0
+            : true;
+      let optMargin = null;
+      if (optWholesale !== null) {
+        try {
+          optMargin = calculateSafePrice(
+            optWholesale,
+            effectiveShipping,
+            targetMarginRate,
+            coupangFeeRate,
+          );
+        } catch {
+          optMargin = null;
+        }
+      }
+      return {
+        name: optName,
+        addPrice,
+        wholesalePrice: optWholesale,
+        stock,
+        inStock,
+        salePrice: optMargin?.salePrice ?? null,
+        netProfit: optMargin?.netProfit ?? null,
+        marginRate: optMargin?.marginRate ?? null,
+      };
+    })
+    .filter(Boolean);
 
   const resale =
     wholesalePrice !== null && marketPrice !== null
@@ -554,6 +621,20 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
     }
   }
 
+  const detailHtml = name
+    ? buildDetailHtml({
+        name: seo?.seoProductName || name,
+        description,
+        imageUrls: imageUrl ? [imageUrl] : [],
+        sellingPoints: Array.isArray(seo?.sellingPoints)
+          ? seo.sellingPoints
+          : [],
+        includeShippingNotice: true,
+        includeReturnNotice: true,
+        includeKcNotice: reviewWords.length > 0,
+      })
+    : "";
+
   return {
     ok: true,
     url: normalizedUrl,
@@ -563,7 +644,8 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
     fetchWarning: fetchWarning || null,
     product: {
       name,
-      category,
+      category: category || recommendedCategory.name,
+      displayCategoryCode: recommendedCategory.displayCategoryCode,
       description,
       imageUrl,
       sku: extracted.sku || "",
@@ -574,10 +656,12 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
       minOrder: extracted.minOrder,
       stock: extracted.stock,
       inStock: extracted.inStock,
+      options: mappedOptions,
       url: normalizedUrl,
       sourceId: detected.sourceId,
       sourceName: detected.sourceName,
     },
+    recommendedCategory,
     margin,
     resale,
     settings: {
@@ -594,5 +678,72 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
       checks,
     },
     seo,
+    detailHtml,
   };
 }
+
+const MAX_BULK_URLS = 20;
+
+/**
+ * 최대 20개의 URL을 한 번에 일괄 분석하고 등록 가능/확인 필요/차단으로 분류한다.
+ */
+export async function analyzeProductUrls(env = {}, input = {}, options = {}) {
+  const rawList = Array.isArray(input.urls)
+    ? input.urls
+    : String(input.urls || "")
+        .split(/[\r\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+  const uniqueUrls = [...new Set(rawList)].slice(0, MAX_BULK_URLS);
+  if (!uniqueUrls.length)
+    throw new SourcingError("분석할 상품 URL을 1개 이상 입력해주세요.", 400);
+
+  const items = [];
+  const concurrency = 5;
+  for (let i = 0; i < uniqueUrls.length; i += concurrency) {
+    const batch = uniqueUrls.slice(i, i + concurrency);
+    const settled = await Promise.all(
+      batch.map(async (rawUrl) => {
+        try {
+          return await analyzeProductUrl(
+            env,
+            {
+              url: rawUrl,
+              targetMarginRate: input.targetMarginRate,
+              coupangFeeRate: input.coupangFeeRate,
+            },
+            options,
+          );
+        } catch (err) {
+          return {
+            ok: false,
+            url: rawUrl,
+            error: err?.message || "URL 분석 실패",
+            analysis: {
+              readiness: "blocked",
+              canRegister: false,
+              summary: err?.message || "URL 분석 실패",
+            },
+          };
+        }
+      }),
+    );
+    items.push(...settled);
+  }
+
+  const summary = {
+    total: items.length,
+    ready: items.filter((it) => it.ok && it.analysis?.readiness === "ready").length,
+    review: items.filter((it) => it.ok && it.analysis?.readiness === "review").length,
+    blocked: items.filter((it) => it.ok && it.analysis?.readiness === "blocked").length,
+    failed: items.filter((it) => !it.ok).length,
+  };
+
+  return {
+    ok: true,
+    summary,
+    items,
+  };
+}
+

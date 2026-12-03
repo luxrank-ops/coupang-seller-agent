@@ -171,3 +171,85 @@ export function normalizeMarketPrices(input, limit = 500) {
   return output;
 }
 
+/**
+ * 세금(부가세)·광고비·예상 반품비를 모두 반영한 실제 순이익 시뮬레이터.
+ * - taxMode: "none" | "general" (일반과세자: (매출-매입-수수료)/11) | "simplified" (간이과세자: 소매업 1.5%)
+ * - adCostRate: 매출 대비 광고비율 (0 ~ 0.8)
+ * - returnRate: 예상 반품률 (0 ~ 0.5)
+ * - returnShippingCost: 반품 1건당 왕복 배송비 손실 (기본 6,000원)
+ */
+export function calculateRealNetProfit(options = {}) {
+  const {
+    salePrice,
+    wholesalePrice,
+    shippingFee = 0,
+    coupangFeeRate = DEFAULT_COUPANG_FEE_RATE,
+    taxMode = "general",
+    adCostRate = 0,
+    returnRate = 0,
+    returnShippingCost = 6000,
+  } = options || {};
+
+  const sale = Number(salePrice);
+  const cost = Number(wholesalePrice);
+  const ship = Number(shippingFee);
+  const feeRate = Number(coupangFeeRate);
+  const adRate = Number(adCostRate);
+  const retRate = Number(returnRate);
+  const retShip = Number(returnShippingCost);
+
+  if (
+    ![sale, cost, ship, feeRate, adRate, retRate, retShip].every(
+      Number.isFinite,
+    ) ||
+    sale <= 0 ||
+    cost < 0 ||
+    ship < 0 ||
+    feeRate < 0 ||
+    feeRate >= 1 ||
+    adRate < 0 ||
+    adRate >= 1 ||
+    retRate < 0 ||
+    retRate > 0.5 ||
+    retShip < 0
+  ) {
+    return null;
+  }
+
+  const totalCost = cost + ship;
+  const coupangFee = Math.round(sale * feeRate);
+  let vatAmount = 0;
+  if (taxMode === "general") {
+    // 매출부가세(sale/11) - 매입부가세((totalCost + coupangFee)/11)
+    const taxableMargin = sale - totalCost - coupangFee;
+    vatAmount = taxableMargin > 0 ? Math.round(taxableMargin / 11) : 0;
+  } else if (taxMode === "simplified") {
+    // 간이과세자 소매업 업종별 부가가치율 15% * 10% = 매출의 1.5%
+    vatAmount = Math.round(sale * 0.015);
+  }
+
+  const adCost = Math.round(sale * adRate);
+  const returnCost = Math.round(retShip * retRate);
+  const profitBeforeAd = sale - totalCost - coupangFee - vatAmount - returnCost;
+  const realNetProfit = profitBeforeAd - adCost;
+  const realMarginRate = Number(((realNetProfit / sale) * 100).toFixed(1));
+  const breakEvenRoas =
+    profitBeforeAd > 0 ? Math.ceil((sale / profitBeforeAd) * 100) : null;
+
+  return {
+    salePrice: Math.round(sale),
+    totalCost: Math.round(totalCost),
+    coupangFee,
+    vatAmount,
+    adCost,
+    returnCost,
+    profitBeforeAd: Math.round(profitBeforeAd),
+    realNetProfit: Math.round(realNetProfit),
+    realMarginRate,
+    breakEvenRoas,
+    taxMode,
+    isProfitable: realNetProfit > 0,
+  };
+}
+
+
