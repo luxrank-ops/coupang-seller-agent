@@ -19,11 +19,15 @@ import {
 } from "./lib/products.js";
 import {
   calculateSafePrice,
+  calculateRealNetProfit,
   estimateProduct,
   assessProductMargin,
   assessResaleMargin,
   DEFAULT_COUPANG_FEE_RATE,
 } from "./lib/margin.js";
+import { recommendCoupangCategory } from "./lib/categories.js";
+import { buildDetailHtml } from "./lib/detailBuilder.js";
+import { buildWingBulkCsv } from "./lib/wingExport.js";
 import { CSV_TEMPLATE, importCsv, exportProducts } from "./lib/csv.js";
 import { icon, hydrateIcons } from "./lib/icons.js";
 import { productVisual, illustration } from "./lib/illustrations.js";
@@ -570,9 +574,15 @@ function resetFilters(includeQuery = false) {
 
 function setView(view, initial = false) {
   if (
-    !["discover", "onestop", "trending", "favorites", "preparation", "agents"].includes(
-      view,
-    )
+    ![
+      "discover",
+      "onestop",
+      "monitor",
+      "trending",
+      "favorites",
+      "preparation",
+      "agents",
+    ].includes(view)
   )
     return;
   if (!initial && state.view !== view) {
@@ -593,6 +603,7 @@ function setView(view, initial = false) {
   $("pageLabel").textContent = {
     discover: "상품 소싱",
     onestop: "URL 원스톱",
+    monitor: "가격·품절 모니터링",
     trending: "급등 상품",
     favorites: "관심 상품",
     preparation: "판매 준비",
@@ -603,8 +614,10 @@ function setView(view, initial = false) {
     view === "preparation" ||
     view === "trending" ||
     view === "agents" ||
-    view === "onestop";
+    view === "onestop" ||
+    view === "monitor";
   $("oneStopView").hidden = view !== "onestop";
+  $("monitorView").hidden = view !== "monitor";
   $("trendingView").hidden = view !== "trending";
   $("agentsView").hidden = view !== "agents";
   $("prepareView").hidden = view !== "preparation";
@@ -612,12 +625,17 @@ function setView(view, initial = false) {
   $("favoritesHero").hidden = view !== "favorites";
   $("sourceSection").hidden = view !== "discover";
   $("dataMode").hidden =
-    view === "favorites" || view === "agents" || view === "onestop";
+    view === "favorites" ||
+    view === "agents" ||
+    view === "onestop" ||
+    view === "monitor";
   renderBadges();
   renderSources();
   if (view === "preparation") renderPreparation();
   else if (view === "onestop") {
     /* URL 원스톱 화면은 사용자 입력을 기다린다. */
+  } else if (view === "monitor") {
+    renderMonitorList();
   } else if (view === "trending") {
     renderTrending();
     if (!state.trending.items.length && !state.trending.loading) loadTrending();
@@ -3067,6 +3085,629 @@ $("oneStopRegisterBtn")?.addEventListener("click", async () => {
     statusBox.textContent = err.message || "등록 요청 중 오류가 발생했습니다.";
   } finally {
     btn.disabled = false;
+  }
+});
+
+/* ── 확장 기능: 대량 URL / 카테고리 추천 / 옵션 / 실순이익 / 상세HTML / WING 엑셀 / 모니터링 ── */
+let oneStopOptions = [];
+let oneStopBulkItems = [];
+const MONITOR_STORAGE_KEY = "coupang-seller-monitor-v1";
+
+function loadMonitoredItems() {
+  try {
+    const raw = localStorage.getItem(MONITOR_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveMonitoredItems(items) {
+  try {
+    localStorage.setItem(MONITOR_STORAGE_KEY, JSON.stringify(items.slice(0, 50)));
+  } catch {
+    /* ignore storage quota */
+  }
+  const badge = $("monitorNavCount");
+  if (badge) badge.textContent = String(items.length);
+}
+
+let monitoredItems = loadMonitoredItems();
+if ($("monitorNavCount")) $("monitorNavCount").textContent = String(monitoredItems.length);
+
+function downloadCsvFile(filename, csvContent) {
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// 1) 단일 / 대량 모드 전환
+document.querySelectorAll("[data-onestop-mode]").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    const mode = tab.dataset.onestopMode;
+    document.querySelectorAll("[data-onestop-mode]").forEach((t) => {
+      const active = t.dataset.onestopMode === mode;
+      t.classList.toggle("active", active);
+      t.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    $("oneStopForm").hidden = mode !== "single";
+    $("oneStopBulkPanel").hidden = mode !== "bulk";
+    if (mode === "bulk") $("oneStopResult").hidden = true;
+    else if (oneStopData) $("oneStopResult").hidden = false;
+  });
+});
+
+// 2) 카테고리 추천 / 실제 순이익 시뮬레이터 / 옵션 / 상세 HTML 빌더 갱신
+function buildCurrentDetailHtml() {
+  const v = oneStopCurrentValues();
+  return buildDetailHtml({
+    name: v.name,
+    description: v.description,
+    imageUrls: v.imageUrl ? [v.imageUrl] : [],
+    sellingPoints: Array.isArray(oneStopData?.seo?.sellingPoints)
+      ? oneStopData.seo.sellingPoints
+      : [],
+    includeShippingNotice: Boolean($("oneStopNoticeShipping")?.checked),
+    includeReturnNotice: Boolean($("oneStopNoticeReturn")?.checked),
+    includeKcNotice: Boolean($("oneStopNoticeKc")?.checked),
+  });
+}
+
+function updateOneStopRealProfit() {
+  const v = oneStopCurrentValues();
+  const salePrice = Number($("oneStopFinalSalePrice").value || 0);
+  const wrap = $("oneStopRealProfitSummary");
+  if (!wrap) return;
+  if (!salePrice || v.wholesalePrice === null) {
+    wrap.innerHTML = `<div class="onestop-metric" style="grid-column:1/-1;"><span class="onestop-metric-label">안내</span><span class="onestop-metric-value">판매가와 공급가가 입력되면 세금·광고·반품 반영 순이익이 계산됩니다.</span></div>`;
+    return;
+  }
+  const sim = calculateRealNetProfit({
+    salePrice,
+    wholesalePrice: v.wholesalePrice,
+    shippingFee: v.shippingFee ?? 3000,
+    coupangFeeRate: v.coupangFeeRate,
+    taxMode: $("oneStopTaxMode")?.value || "general",
+    adCostRate: Number($("oneStopAdRate")?.value || 0) / 100,
+    returnRate: Number($("oneStopReturnRate")?.value || 0) / 100,
+  });
+  if (!sim) return;
+  wrap.innerHTML = `
+    <div class="onestop-metric">
+      <span class="onestop-metric-label">실제 순이익 (${sim.realMarginRate}%)</span>
+      <span class="onestop-metric-value ${sim.isProfitable ? "profit" : "loss"}">${money(sim.realNetProfit)}</span>
+    </div>
+    <div class="onestop-metric">
+      <span class="onestop-metric-label">손익분기 ROAS</span>
+      <span class="onestop-metric-value">${sim.breakEvenRoas ? sim.breakEvenRoas + "%" : "적자"}</span>
+    </div>
+    <div class="onestop-metric">
+      <span class="onestop-metric-label">예상 부가세</span>
+      <span class="onestop-metric-value">${money(sim.vatAmount)}</span>
+    </div>
+    <div class="onestop-metric">
+      <span class="onestop-metric-label">광고비 + 예상 반품비</span>
+      <span class="onestop-metric-value">${money(sim.adCost + sim.returnCost)}</span>
+    </div>
+  `;
+}
+
+function renderOneStopOptions() {
+  const wrap = $("oneStopOptionsWrap");
+  if (!wrap) return;
+  const v = oneStopCurrentValues();
+  const ship = v.shippingFee ?? 3000;
+  if (!oneStopOptions.length) {
+    wrap.innerHTML = `<p style="margin:0;font-size:0.85rem;color:var(--muted);">단일 상품입니다. 색상·사이즈 옵션이 있다면 <strong>+ 옵션 추가</strong>로 옵션별 마진을 계산하세요.</p>`;
+    return;
+  }
+  wrap.innerHTML = oneStopOptions
+    .map((opt, idx) => {
+      let calc = null;
+      if (opt.wholesalePrice !== null && Number.isFinite(Number(opt.wholesalePrice))) {
+        try {
+          calc = calculateSafePrice(
+            Number(opt.wholesalePrice),
+            ship,
+            v.targetMarginRate,
+            v.coupangFeeRate,
+          );
+        } catch {
+          calc = null;
+        }
+      }
+      return `
+      <div class="onestop-opt-row" data-opt-idx="${idx}">
+        <input type="text" data-opt-field="name" value="${esc(opt.name)}" placeholder="옵션명 (예: 블랙 / L)" />
+        <input type="number" data-opt-field="wholesalePrice" value="${opt.wholesalePrice ?? ""}" placeholder="공급가" />
+        <span style="font-weight:700;color:var(--ink);">${calc ? money(calc.salePrice) : "-"}</span>
+        <span style="font-weight:700;color:${calc && calc.netProfit > 0 ? "var(--green)" : "var(--danger)"};">${calc ? money(calc.netProfit) : "-"}</span>
+        <button type="button" class="icon-button" data-opt-remove="${idx}" aria-label="옵션 삭제">×</button>
+      </div>`;
+    })
+    .join("");
+}
+
+function updateOneStopDetailPreview() {
+  const preview = $("oneStopDetailPreview");
+  if (!preview) return;
+  preview.innerHTML = buildCurrentDetailHtml();
+}
+
+function updateOneStopCategoryHint() {
+  const box = $("oneStopCategoryRecommend");
+  if (!box) return;
+  const v = oneStopCurrentValues();
+  const rec = recommendCoupangCategory(v.name, v.category);
+  box.hidden = false;
+  box.innerHTML = `
+    <span>추천 카테고리: <strong>${esc(rec.name)}</strong> · 표준 수수료 <strong>${(rec.feeRate * 100).toFixed(1)}%</strong> · 코드 <strong>${esc(rec.displayCategoryCode)}</strong></span>
+    <button type="button" class="button button-quiet button-sm" id="oneStopApplyCatBtn">수수료·코드 적용</button>
+  `;
+  $("oneStopApplyCatBtn")?.addEventListener("click", () => {
+    $("oneStopFeeRateInput").value = (rec.feeRate * 100).toFixed(1);
+    $("oneStopCategoryCode").value = rec.displayCategoryCode;
+    $("oneStopCategory").value = rec.name;
+    updateOneStopMarginLive(true);
+    updateOneStopRealProfit();
+    renderOneStopOptions();
+    toast(`${rec.name} 수수료(${(rec.feeRate * 100).toFixed(1)}%)와 코드를 적용했어요.`);
+  });
+}
+
+// 기존 renderOneStopResult 호출 시 확장 UI도 함께 갱신되도록 감싼다.
+const _origRenderOneStopResult = renderOneStopResult;
+renderOneStopResult = function (data) {
+  _origRenderOneStopResult(data);
+  if (data.product?.displayCategoryCode) {
+    $("oneStopCategoryCode").value = data.product.displayCategoryCode;
+  }
+  if (data.settings?.coupangFeeRate) {
+    $("oneStopFeeRateInput").value = (data.settings.coupangFeeRate * 100).toFixed(1);
+  }
+  oneStopOptions = Array.isArray(data.product?.options)
+    ? data.product.options.map((o) => ({ ...o }))
+    : [];
+  updateOneStopCategoryHint();
+  renderOneStopOptions();
+  updateOneStopRealProfit();
+  updateOneStopDetailPreview();
+};
+
+[
+  "oneStopFinalSalePrice",
+  "oneStopTaxMode",
+  "oneStopAdRate",
+  "oneStopReturnRate",
+  "oneStopWholesale",
+  "oneStopShipping",
+  "oneStopFeeRateInput",
+].forEach((id) => {
+  $(id)?.addEventListener("input", () => {
+    updateOneStopRealProfit();
+    renderOneStopOptions();
+  });
+  $(id)?.addEventListener("change", () => {
+    updateOneStopRealProfit();
+    renderOneStopOptions();
+  });
+});
+
+[
+  "oneStopName",
+  "oneStopDescription",
+  "oneStopImageUrl",
+  "oneStopNoticeShipping",
+  "oneStopNoticeReturn",
+  "oneStopNoticeKc",
+].forEach((id) => {
+  $(id)?.addEventListener("input", () => {
+    updateOneStopDetailPreview();
+    if (id === "oneStopName") updateOneStopCategoryHint();
+  });
+  $(id)?.addEventListener("change", updateOneStopDetailPreview);
+});
+
+$("oneStopAddOptionBtn")?.addEventListener("click", () => {
+  const v = oneStopCurrentValues();
+  oneStopOptions.push({
+    name: `옵션 ${oneStopOptions.length + 1}`,
+    wholesalePrice: v.wholesalePrice ?? 0,
+    stock: 999,
+  });
+  renderOneStopOptions();
+});
+
+$("oneStopOptionsWrap")?.addEventListener("input", (e) => {
+  const row = e.target.closest("[data-opt-idx]");
+  if (!row) return;
+  const idx = Number(row.dataset.optIdx);
+  const field = e.target.dataset.optField;
+  if (!oneStopOptions[idx] || !field) return;
+  oneStopOptions[idx][field] =
+    field === "wholesalePrice"
+      ? e.target.value === ""
+        ? null
+        : Number(e.target.value)
+      : e.target.value;
+  if (field === "wholesalePrice") renderOneStopOptions();
+});
+
+$("oneStopOptionsWrap")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-opt-remove]");
+  if (!btn) return;
+  oneStopOptions.splice(Number(btn.dataset.optRemove), 1);
+  renderOneStopOptions();
+});
+
+$("oneStopCopyDetailHtmlBtn")?.addEventListener("click", async () => {
+  const html = buildCurrentDetailHtml();
+  try {
+    await navigator.clipboard.writeText(html);
+    toast("상세페이지 HTML을 클립보드에 복사했어요.");
+  } catch {
+    toast("복사에 실패했습니다. 브라우저 권한을 확인해주세요.");
+  }
+});
+
+$("oneStopExportWingBtn")?.addEventListener("click", () => {
+  const v = oneStopCurrentValues();
+  if (!v.name) {
+    toast("상품명을 먼저 입력해주세요.");
+    return;
+  }
+  const csv = buildWingBulkCsv([
+    {
+      name: v.name,
+      displayCategoryCode: v.categoryCode,
+      salePrice: Number($("oneStopFinalSalePrice").value) || undefined,
+      wholesalePrice: v.wholesalePrice,
+      shippingFee: v.shippingFee ?? 3000,
+      imageUrl: v.imageUrl,
+      detailHtml: buildCurrentDetailHtml(),
+      searchTags: oneStopData?.seo?.searchTags || [],
+      sku: oneStopData?.product?.sku || "",
+      url: v.url,
+      options: oneStopOptions,
+    },
+  ]);
+  downloadCsvFile(`coupang-wing-${Date.now()}.csv`, csv);
+  toast("쿠팡 WING 대량등록용 CSV를 다운로드했어요.");
+});
+
+$("oneStopTrackMonitorBtn")?.addEventListener("click", () => {
+  const v = oneStopCurrentValues();
+  if (!v.url) {
+    toast("모니터링할 상품 URL이 없습니다.");
+    return;
+  }
+  const entry = {
+    id: oneStopData?.product?.sku || v.url,
+    name: v.name || v.url,
+    url: v.url,
+    wholesalePrice: v.wholesalePrice,
+    shippingFee: v.shippingFee ?? 3000,
+    salePrice: Number($("oneStopFinalSalePrice").value) || null,
+    coupangFeeRate: v.coupangFeeRate,
+    status: "unknown",
+    alerts: [],
+    checkedAt: null,
+  };
+  monitoredItems = [
+    entry,
+    ...monitoredItems.filter((it) => it.url !== entry.url),
+  ];
+  saveMonitoredItems(monitoredItems);
+  toast("가격·품절 모니터링 목록에 등록했어요.");
+});
+
+// 3) URL 대량 일괄 분석
+$("oneStopBulkAnalyzeBtn")?.addEventListener("click", async () => {
+  const raw = $("oneStopBulkInput").value.trim();
+  const errBox = $("oneStopBulkError");
+  errBox.hidden = true;
+  if (!raw) {
+    errBox.textContent = "분석할 URL을 1개 이상 입력해주세요.";
+    errBox.hidden = false;
+    return;
+  }
+  const btn = $("oneStopBulkAnalyzeBtn");
+  btn.disabled = true;
+  const prev = btn.innerHTML;
+  btn.textContent = "일괄 분석 중...";
+  try {
+    const res = await fetch("/api/analyze-urls", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        urls: raw,
+        targetMarginRate: Number($("oneStopTargetMarginInput").value || 30),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || "일괄 분석 실패");
+    oneStopBulkItems = data.items || [];
+    $("oneStopBulkResult").hidden = false;
+    const s = data.summary || {};
+    $("oneStopBulkSummary").innerHTML = `
+      <span class="onestop-summary-chip">전체 ${s.total || 0}건</span>
+      <span class="onestop-summary-chip good">등록 가능 ${s.ready || 0}건</span>
+      <span class="onestop-summary-chip warn">확인 필요 ${s.review || 0}건</span>
+      <span class="onestop-summary-chip bad">차단/실패 ${(s.blocked || 0) + (s.failed || 0)}건</span>
+    `;
+    $("oneStopBulkTbody").innerHTML = oneStopBulkItems
+      .map((item, idx) => {
+        const readiness = item.analysis?.readiness || "blocked";
+        const badgeCls =
+          readiness === "ready" ? "good" : readiness === "review" ? "warn" : "bad";
+        const badgeTxt =
+          readiness === "ready"
+            ? "등록 가능"
+            : readiness === "review"
+              ? "확인 필요"
+              : "차단";
+        const p = item.product || {};
+        const cat = item.recommendedCategory;
+        const checked = readiness !== "blocked" && item.ok ? "checked" : "";
+        return `
+        <tr>
+          <td><input type="checkbox" class="bulk-item-check" data-bulk-idx="${idx}" ${checked} /></td>
+          <td><span class="onestop-badge ${badgeCls}">${badgeTxt}</span></td>
+          <td>
+            <div style="font-weight:700;color:var(--ink);">${esc(p.name || item.url)}</div>
+            <div style="font-size:0.78rem;color:var(--muted);">${esc(p.sourceName || item.error || "")}</div>
+          </td>
+          <td>${cat ? `${esc(cat.name)} (${(cat.feeRate * 100).toFixed(1)}%)` : "-"}</td>
+          <td>${p.wholesalePrice !== null && p.wholesalePrice !== undefined ? money(p.wholesalePrice) : "-"}</td>
+          <td>${item.margin ? money(item.margin.salePrice) : "-"}</td>
+          <td style="font-weight:700;color:${item.margin && item.margin.netProfit > 0 ? "var(--green)" : "var(--muted)"};">${item.margin ? money(item.margin.netProfit) : "-"}</td>
+        </tr>`;
+      })
+      .join("");
+    toast(`총 ${s.total || 0}건의 URL 일괄 분석이 완료되었습니다.`);
+  } catch (err) {
+    errBox.textContent = err.message || "일괄 분석 중 오류가 발생했습니다.";
+    errBox.hidden = false;
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = prev;
+  }
+});
+
+$("oneStopBulkCheckAll")?.addEventListener("change", (e) => {
+  document.querySelectorAll(".bulk-item-check").forEach((cb) => {
+    cb.checked = e.target.checked;
+  });
+});
+
+function selectedBulkItems() {
+  const indices = [...document.querySelectorAll(".bulk-item-check:checked")].map(
+    (cb) => Number(cb.dataset.bulkIdx),
+  );
+  return indices.map((i) => oneStopBulkItems[i]).filter((it) => it && it.ok);
+}
+
+$("oneStopBulkAddPrepBtn")?.addEventListener("click", () => {
+  const picked = selectedBulkItems();
+  if (!picked.length) {
+    toast("판매 준비함에 담을 상품을 선택해주세요.");
+    return;
+  }
+  let added = 0;
+  for (const item of picked) {
+    const p = item.product || {};
+    if (!p.name || p.wholesalePrice === null) continue;
+    try {
+      const product = normalizeImportedProduct({
+        name: p.name,
+        sourceId: item.sourceId || "external",
+        sourceName: item.sourceName || "외부 URL",
+        categoryId: "other",
+        wholesalePrice: p.wholesalePrice,
+        shippingFee: p.shippingFee,
+        minOrder: p.minOrder || 1,
+        fulfillment: "consignment",
+        sku: p.sku || "BULK-" + Math.random().toString(36).slice(2, 8),
+        url: item.url,
+        imageUrl: p.imageUrl,
+        description: p.description,
+        dataKind: "manual",
+      });
+      state.imported = [
+        product,
+        ...state.imported.filter((x) => x.id !== product.id),
+      ].slice(0, MAX_PRODUCTS);
+      state.selected.add(product.id);
+      added += 1;
+    } catch {
+      /* skip invalid */
+    }
+  }
+  persist();
+  renderBadges();
+  toast(`${added}개 상품을 판매 준비함에 일괄 담았어요.`);
+});
+
+$("oneStopBulkExportWingBtn")?.addEventListener("click", () => {
+  const picked = selectedBulkItems();
+  if (!picked.length) {
+    toast("내보낼 상품을 선택해주세요.");
+    return;
+  }
+  const csv = buildWingBulkCsv(
+    picked.map((item) => ({
+      name: item.seo?.seoProductName || item.product?.name,
+      displayCategoryCode: item.product?.displayCategoryCode || "",
+      salePrice: item.margin?.salePrice,
+      wholesalePrice: item.product?.wholesalePrice,
+      shippingFee: item.product?.effectiveShipping ?? 3000,
+      imageUrl: item.product?.imageUrl || "",
+      detailHtml: item.detailHtml || item.product?.description || "",
+      searchTags: item.seo?.searchTags || [],
+      sku: item.product?.sku || "",
+      url: item.url,
+      options: item.product?.options || [],
+    })),
+  );
+  downloadCsvFile(`coupang-wing-bulk-${Date.now()}.csv`, csv);
+  toast(`${picked.length}개 상품을 쿠팡 WING 엑셀(CSV)로 내보냈어요.`);
+});
+
+$("oneStopBulkMonitorBtn")?.addEventListener("click", () => {
+  const picked = selectedBulkItems();
+  if (!picked.length) {
+    toast("모니터링에 등록할 상품을 선택해주세요.");
+    return;
+  }
+  for (const item of picked) {
+    const entry = {
+      id: item.product?.sku || item.url,
+      name: item.product?.name || item.url,
+      url: item.url,
+      wholesalePrice: item.product?.wholesalePrice ?? null,
+      shippingFee: item.product?.effectiveShipping ?? 3000,
+      salePrice: item.margin?.salePrice ?? null,
+      coupangFeeRate: item.settings?.coupangFeeRate ?? DEFAULT_COUPANG_FEE_RATE,
+      status: "unknown",
+      alerts: [],
+      checkedAt: null,
+    };
+    monitoredItems = [
+      entry,
+      ...monitoredItems.filter((it) => it.url !== entry.url),
+    ];
+  }
+  saveMonitoredItems(monitoredItems);
+  toast(`${picked.length}개 상품을 가격·품절 모니터링에 등록했어요.`);
+});
+
+// 4) 가격·품절 모니터링 대시보드
+function renderMonitorList() {
+  const listEl = $("monitorList");
+  if (!listEl) return;
+  if (!monitoredItems.length) {
+    listEl.innerHTML = `<div class="onestop-card" style="text-align:center;color:var(--muted);">모니터링 중인 상품이 없습니다. <strong>URL 원스톱</strong>에서 등록하거나 <strong>판매 준비함 상품 불러오기</strong>를 눌러보세요.</div>`;
+    $("monitorSummary").hidden = true;
+    return;
+  }
+  const statusMeta = {
+    ok: { label: "정상", cls: "good" },
+    out_of_stock: { label: "품절 감지", cls: "bad" },
+    price_up: { label: "공급가 인상", cls: "warn" },
+    margin_danger: { label: "역마진 위험", cls: "bad" },
+    unknown: { label: "미점검/확인필요", cls: "" },
+  };
+  listEl.innerHTML = monitoredItems
+    .map((item, idx) => {
+      const meta = statusMeta[item.status] || statusMeta.unknown;
+      const alerts = Array.isArray(item.alerts) ? item.alerts : [];
+      return `
+      <div class="monitor-item">
+        <div class="monitor-item-main">
+          <div class="monitor-item-title">
+            <span class="onestop-badge ${meta.cls}">${meta.label}</span>
+            <span>${esc(item.name)}</span>
+          </div>
+          <div class="monitor-item-meta">
+            <span>기준 공급가: <strong>${money(item.wholesalePrice)}</strong></span>
+            ${item.currentWholesale !== undefined && item.currentWholesale !== null ? `<span>현재 공급가: <strong>${money(item.currentWholesale)}</strong></span>` : ""}
+            <span>쿠팡 판매가: <strong>${money(item.salePrice)}</strong></span>
+            ${item.currentNetProfit !== undefined && item.currentNetProfit !== null ? `<span>현재 순마진: <strong>${money(item.currentNetProfit)}</strong></span>` : ""}
+          </div>
+          ${alerts.length ? `<ul class="monitor-item-alerts">${alerts.map((a) => `<li>${esc(a)}</li>`).join("")}</ul>` : ""}
+        </div>
+        <div>
+          <button type="button" class="button button-quiet button-sm" data-monitor-remove="${idx}">삭제</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+$("monitorList")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-monitor-remove]");
+  if (!btn) return;
+  monitoredItems.splice(Number(btn.dataset.monitorRemove), 1);
+  saveMonitoredItems(monitoredItems);
+  renderMonitorList();
+});
+
+$("monitorImportPrepBtn")?.addEventListener("click", () => {
+  const candidates = state.imported.filter((p) => p.url);
+  if (!candidates.length) {
+    toast("URL이 있는 판매 준비 상품이 없습니다.");
+    return;
+  }
+  for (const p of candidates) {
+    const est = estimateProduct(p);
+    const entry = {
+      id: p.id,
+      name: p.name,
+      url: p.url,
+      wholesalePrice: p.wholesalePrice,
+      shippingFee: p.shippingFee ?? 3000,
+      salePrice: est?.salePrice ?? null,
+      coupangFeeRate: DEFAULT_COUPANG_FEE_RATE,
+      status: "unknown",
+      alerts: [],
+      checkedAt: null,
+    };
+    monitoredItems = [
+      entry,
+      ...monitoredItems.filter((it) => it.url !== entry.url),
+    ];
+  }
+  saveMonitoredItems(monitoredItems);
+  renderMonitorList();
+  toast(`판매 준비 상품 ${candidates.length}건을 모니터링에 불러왔어요.`);
+});
+
+$("monitorRunAllBtn")?.addEventListener("click", async () => {
+  if (!monitoredItems.length) {
+    toast("점검할 상품이 없습니다.");
+    return;
+  }
+  const btn = $("monitorRunAllBtn");
+  btn.disabled = true;
+  const prev = btn.innerHTML;
+  btn.textContent = "공급사 상태 점검 중...";
+  try {
+    const res = await fetch("/api/monitor/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: monitoredItems }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || "모니터링 점검 실패");
+    const byUrl = new Map((data.results || []).map((r) => [r.url, r]));
+    monitoredItems = monitoredItems.map((it) => {
+      const updated = byUrl.get(it.url);
+      return updated ? { ...it, ...updated } : it;
+    });
+    saveMonitoredItems(monitoredItems);
+    const s = data.summary || {};
+    $("monitorSummary").hidden = false;
+    $("monitorSummary").innerHTML = `
+      <span class="onestop-summary-chip">전체 ${s.total || 0}건</span>
+      <span class="onestop-summary-chip good">정상 ${s.ok || 0}건</span>
+      <span class="onestop-summary-chip bad">품절 ${s.outOfStock || 0}건</span>
+      <span class="onestop-summary-chip warn">가격 인상 ${s.priceUp || 0}건</span>
+      <span class="onestop-summary-chip bad">역마진 위험 ${s.marginDanger || 0}건</span>
+    `;
+    renderMonitorList();
+    toast("전체 상품 가격·품절 점검을 완료했어요.");
+  } catch (err) {
+    toast(err.message || "점검 중 오류가 발생했습니다.");
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = prev;
   }
 });
 

@@ -46,6 +46,13 @@
             >ONE</span
           >
         </button>
+        <button class="nav-item" data-view="monitor">
+          <span data-icon="sliders"></span>가격·품절 모니터링<span
+            class="nav-count"
+            id="monitorNavCount"
+            >0</span
+          >
+        </button>
         <button class="nav-item" data-view="trending">
           <span data-icon="flame"></span>급등 상품<span class="nav-new">HOT</span>
         </button>
@@ -382,9 +389,27 @@
             </h1>
             <p class="onestop-subtitle">
               도매꾹·오너클랜·온채널 또는 일반 상품 URL을 넣으면 상품 정보 추출,
-              자동 마진 계산, 역마진·금지어 분석, 쿠팡 SEO 초안 생성과 WING 등록까지
-              한 번에 처리합니다.
+              카테고리별 실제 수수료 추천, 세금·광고비 반영 순이익 시뮬레이션,
+              상세페이지 HTML 조립, 쿠팡 WING 등록·엑셀 내보내기까지 한 번에 처리합니다.
             </p>
+            <div class="onestop-mode-tabs" role="tablist" aria-label="분석 방식">
+              <button
+                type="button"
+                class="onestop-mode-tab active"
+                data-onestop-mode="single"
+                aria-selected="true"
+              >
+                단일 URL 정밀 분석
+              </button>
+              <button
+                type="button"
+                class="onestop-mode-tab"
+                data-onestop-mode="bulk"
+                aria-selected="false"
+              >
+                URL 대량 일괄 분석 (최대 20개)
+              </button>
+            </div>
             <form id="oneStopForm" class="onestop-form" novalidate>
               <div class="onestop-url-row">
                 <label class="sr-only" for="oneStopUrlInput">상품 URL</label>
@@ -445,6 +470,52 @@
               </div>
             </form>
             <div id="oneStopError" class="alert alert-danger" role="alert" hidden></div>
+            <div id="oneStopBulkPanel" class="onestop-bulk-panel" hidden>
+              <label class="onestop-field">
+                <span>상품 URL 목록 (줄바꿈으로 구분, 최대 20개)</span>
+                <textarea
+                  id="oneStopBulkInput"
+                  rows="5"
+                  placeholder="https://domeggook.com/12345678&#10;https://domeggook.com/87654321&#10;https://ownerclan.com/V2/product/view.php?selfcode=W12345"
+                ></textarea>
+              </label>
+              <div class="onestop-action-buttons">
+                <button type="button" id="oneStopBulkAnalyzeBtn" class="button button-primary">
+                  <span data-icon="sparkles"></span>대량 일괄 분석 시작
+                </button>
+              </div>
+              <div id="oneStopBulkError" class="alert alert-danger" role="alert" hidden></div>
+              <div id="oneStopBulkResult" hidden style="margin-top: 16px;">
+                <div id="oneStopBulkSummary" class="onestop-bulk-summary"></div>
+                <div class="onestop-action-buttons" style="margin-bottom: 12px;">
+                  <button type="button" id="oneStopBulkAddPrepBtn" class="button button-secondary">
+                    <span data-icon="bag"></span>선택 상품 판매 준비함에 일괄 담기
+                  </button>
+                  <button type="button" id="oneStopBulkExportWingBtn" class="button button-secondary">
+                    <span data-icon="download"></span>쿠팡 WING 엑셀(CSV) 다운로드
+                  </button>
+                  <button type="button" id="oneStopBulkMonitorBtn" class="button button-quiet">
+                    <span data-icon="sliders"></span>선택 상품 모니터링 등록
+                  </button>
+                </div>
+                <div class="onestop-table-wrap">
+                  <table class="onestop-table">
+                    <thead>
+                      <tr>
+                        <th><input type="checkbox" id="oneStopBulkCheckAll" aria-label="전체 선택" /></th>
+                        <th>판정</th>
+                        <th>상품명 / 소싱처</th>
+                        <th>추천 카테고리(수수료)</th>
+                        <th>공급가</th>
+                        <th>추천 판매가</th>
+                        <th>예상 순마진</th>
+                      </tr>
+                    </thead>
+                    <tbody id="oneStopBulkTbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div id="oneStopResult" class="onestop-result" hidden>
@@ -496,13 +567,39 @@
                     </label>
                     <label class="onestop-field">
                       <span>쿠팡 노출 카테고리 코드 (WING 등록용)</span>
-                      <input id="oneStopCategoryCode" type="text" inputmode="numeric" placeholder="예: 77836 (선택)" />
+                      <input id="oneStopCategoryCode" type="text" inputmode="numeric" placeholder="자동 추천됨" />
                     </label>
                   </div>
+                  <div id="oneStopCategoryRecommend" class="onestop-cat-recommend" hidden></div>
                   <label class="onestop-field" style="margin-top: 12px;">
                     <span>상품 설명 / 메모</span>
                     <textarea id="oneStopDescription" rows="3" maxlength="2000" placeholder="상세 설명이나 특징을 입력하세요"></textarea>
                   </label>
+                </div>
+
+                <div class="onestop-card">
+                  <div class="onestop-card-header">
+                    <h2>옵션별 원가·마진 매핑</h2>
+                    <button type="button" id="oneStopAddOptionBtn" class="button button-quiet button-sm">
+                      + 옵션 추가
+                    </button>
+                  </div>
+                  <div id="oneStopOptionsWrap" class="onestop-options-wrap"></div>
+                </div>
+
+                <div class="onestop-card">
+                  <div class="onestop-card-header">
+                    <h2>상세페이지 HTML 자동 조립기</h2>
+                    <button type="button" id="oneStopCopyDetailHtmlBtn" class="button button-quiet button-sm">
+                      HTML 복사
+                    </button>
+                  </div>
+                  <div class="onestop-detail-toggles">
+                    <label><input type="checkbox" id="oneStopNoticeShipping" checked /> 배송 안내 포함</label>
+                    <label><input type="checkbox" id="oneStopNoticeReturn" checked /> 교환·반품 안내 포함</label>
+                    <label><input type="checkbox" id="oneStopNoticeKc" /> 안전·KC인증 안내 포함</label>
+                  </div>
+                  <div id="oneStopDetailPreview" class="onestop-detail-preview"></div>
                 </div>
 
                 <div class="onestop-card">
@@ -525,6 +622,31 @@
 
                 <div class="onestop-card">
                   <div class="onestop-card-header">
+                    <h2>실제 순이익 시뮬레이터 (세금·광고·반품)</h2>
+                  </div>
+                  <div class="onestop-sim-controls">
+                    <label class="onestop-field">
+                      <span>과세 유형</span>
+                      <select id="oneStopTaxMode">
+                        <option value="general">일반과세자 (부가세 10%)</option>
+                        <option value="simplified">간이과세자 (소매 1.5%)</option>
+                        <option value="none">세금 미반영</option>
+                      </select>
+                    </label>
+                    <label class="onestop-field">
+                      <span>광고비율 (%)</span>
+                      <input id="oneStopAdRate" type="number" min="0" max="50" step="1" value="10" />
+                    </label>
+                    <label class="onestop-field">
+                      <span>예상 반품률 (%)</span>
+                      <input id="oneStopReturnRate" type="number" min="0" max="30" step="1" value="3" />
+                    </label>
+                  </div>
+                  <div id="oneStopRealProfitSummary" class="onestop-margin-grid" style="margin-top: 12px;"></div>
+                </div>
+
+                <div class="onestop-card">
+                  <div class="onestop-card-header">
                     <h2>쿠팡 SEO 자동 초안</h2>
                     <button type="button" id="oneStopApplySeoBtn" class="button button-quiet button-sm">
                       추천 상품명 적용
@@ -535,7 +657,7 @@
 
                 <div class="onestop-card onestop-register-card">
                   <div class="onestop-card-header">
-                    <h2>원스톱 등록</h2>
+                    <h2>원스톱 등록 · 내보내기</h2>
                   </div>
                   <label class="onestop-field">
                     <span>최종 쿠팡 판매가 (원) *</span>
@@ -549,11 +671,44 @@
                       <span data-icon="arrow-up-right"></span>쿠팡 WING 바로 등록
                     </button>
                   </div>
+                  <div class="onestop-action-buttons" style="margin-top: 8px;">
+                    <button type="button" id="oneStopExportWingBtn" class="button button-quiet">
+                      <span data-icon="download"></span>WING 엑셀(CSV) 다운로드
+                    </button>
+                    <button type="button" id="oneStopTrackMonitorBtn" class="button button-quiet">
+                      <span data-icon="sliders"></span>가격·품절 모니터링 등록
+                    </button>
+                  </div>
                   <div id="oneStopRegisterStatus" class="onestop-register-status" hidden></div>
                 </div>
               </div>
             </div>
           </div>
+        </section>
+
+        <section id="monitorView" hidden aria-labelledby="monitorHeading">
+          <div class="onestop-hero">
+            <div class="eyebrow">
+              <span class="eyebrow-line"></span>PRICE &amp; STOCK MONITOR
+            </div>
+            <h1 id="monitorHeading">
+              등록 상품 가격·품절 모니터링<span class="accent-dot">.</span>
+            </h1>
+            <p class="onestop-subtitle">
+              판매 중이거나 준비 중인 상품의 공급사 페이지를 다시 점검해 품절, 공급가 인상,
+              현재 판매가 기준 역마진 위험을 한눈에 감지합니다.
+            </p>
+            <div class="onestop-action-buttons" style="max-width: 560px;">
+              <button type="button" id="monitorRunAllBtn" class="button button-primary">
+                <span data-icon="sparkles"></span>전체 상태 점검 실행
+              </button>
+              <button type="button" id="monitorImportPrepBtn" class="button button-secondary">
+                <span data-icon="bag"></span>판매 준비함 상품 불러오기
+              </button>
+            </div>
+          </div>
+          <div id="monitorSummary" class="onestop-bulk-summary" hidden></div>
+          <div id="monitorList" class="monitor-list"></div>
         </section>
 
         <section id="trendingView" hidden aria-labelledby="trendingHeading">

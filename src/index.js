@@ -27,7 +27,8 @@ import {
   wingConfigured,
   wingNotes,
 } from "./wing.js";
-import { analyzeProductUrl } from "./urlAnalyzer.js";
+import { analyzeProductUrl, analyzeProductUrls } from "./urlAnalyzer.js";
+import { checkMonitoredProducts } from "./monitor.js";
 
 const jsonHeaders = {
   "Content-Type": "application/json; charset=utf-8",
@@ -151,6 +152,8 @@ export default {
         "/api/agents/runs": "MULTI",
         "/api/wing/status": "GET",
         "/api/analyze-url": "POST",
+        "/api/analyze-urls": "POST",
+        "/api/monitor/check": "POST",
         "/api/generate-seo": "POST",
         "/api/register-product": "POST",
       };
@@ -349,6 +352,18 @@ export default {
       if (url.pathname === "/api/analyze-url") {
         const body = await readJson(request);
         const result = await analyzeProductUrl(env, body);
+        return json(result);
+      }
+
+      if (url.pathname === "/api/analyze-urls") {
+        const body = await readJson(request);
+        const result = await analyzeProductUrls(env, body);
+        return json(result);
+      }
+
+      if (url.pathname === "/api/monitor/check") {
+        const body = await readJson(request);
+        const result = await checkMonitoredProducts(env, body.items || []);
         return json(result);
       }
 
