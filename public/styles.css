@@ -5133,3 +5133,18 @@ body:has(dialog[open]) {
     white-space: nowrap;
   }
 }
+
+/* ── 오늘 등록 후보 목록 가로 넘침 방지(긴 상품명·버튼이 컨테이너를 밀지 않게) ── */
+.trend-queue-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+.trend-queue-item {
+  min-width: 0;
+}
+.trend-queue-top {
+  flex-wrap: wrap;
+}
+.trend-queue-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

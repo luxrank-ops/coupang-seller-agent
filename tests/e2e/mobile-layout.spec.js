@@ -67,7 +67,7 @@ const queue = {
   candidates: [
     {
       id: trendProduct.id,
-      name: trendProduct.name,
+      name: "대형 고래 인형 150cm 초대형 바디필로우 롱쿠션 봉제인형 애착 수면 베개 세트",
       product: trendProduct,
       sourceName: "도매꾹",
       wholesalePrice: 7200,
@@ -137,13 +137,19 @@ test("좁은 화면에서 급등 검색 폼과 결과 헤더가 화면 밖으로
   );
   expect(overflow).toBeLessThanOrEqual(0);
   await openView(page, "trending");
-  await expect(page.locator("#trendGrid .product-card")).toHaveCount(1);
+  await page.locator('#trendingView [data-action="trend-queue"]').click();
+  await expect(page.locator("#trendQueue")).toBeVisible();
+  await expect(page.locator("#trendQueue .trend-queue-item")).toHaveCount(1);
   const formOverflow = await page.evaluate(() => {
     const form = document.querySelector("#trendForm").getBoundingClientRect();
     const controls = document.querySelector(".trending-controls").getBoundingClientRect();
-    return form.right - controls.right;
+    return {
+      form: form.right - controls.right,
+      page: document.documentElement.scrollWidth - window.innerWidth,
+    };
   });
-  expect(formOverflow).toBeLessThanOrEqual(1);
+  expect(formOverflow.form).toBeLessThanOrEqual(1);
+  expect(formOverflow.page).toBeLessThanOrEqual(0);
 });
 
 test("상세와 오늘 등록 후보에서 쿠팡 최저가 검색 링크를 연다", async ({ page }) => {
@@ -162,6 +168,6 @@ test("상세와 오늘 등록 후보에서 쿠팡 최저가 검색 링크를 연
   const queueLink = page.locator("#trendQueue .market-search-hint a").first();
   await expect(queueLink).toHaveAttribute("rel", "noopener noreferrer");
   expect(await queueLink.getAttribute("href")).toContain(
-    encodeURIComponent("난연소재 현관문 고무패킹 6.3M 도어패킹"),
+    encodeURIComponent("대형 고래 인형 150cm 초대형 바디필로우 롱쿠션"),
   );
 });
