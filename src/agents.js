@@ -417,6 +417,8 @@ function trimCandidate(item) {
     rank: item.rank,
     rankScope: item.rankScope,
     verdict: item.verdict,
+    track: item.track || "standard",
+    highticket: item.highticket || null,
     estimate: item.estimate,
     reasons: item.reasons,
     checks: (item.checks || []).map((check) => ({
@@ -457,6 +459,8 @@ export async function buildAgentsStatus(env = {}, options = {}) {
       date: queue.date,
       evaluatedTotal: queue.evaluatedTotal ?? 0,
       readyCount: queue.readyCount,
+      highticketCount: queue.highticketCount ?? 0,
+      highticketReadyCount: queue.highticketReadyCount ?? 0,
       verdictCounts: queue.verdictCounts || { ready: 0, review: 0, block: 0 },
       blockedKeywords: queue.blockedKeywords || [],
       dailyQuota: queue.dailyQuota,
@@ -516,6 +520,7 @@ function runMetrics(trending, queue) {
     },
     verdictCounts: queue.verdictCounts,
     readyCount: queue.readyCount,
+    highticketCount: queue.highticketCount ?? 0,
   };
 }
 

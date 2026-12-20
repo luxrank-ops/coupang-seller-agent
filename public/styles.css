@@ -4098,6 +4098,14 @@ body:has(dialog[open]) {
   background: #fde8ee;
   color: var(--danger);
 }
+.verdict.highticket {
+  background: #ede9fe;
+  color: #5b21b6;
+}
+.queue-margin-summary .highticket {
+  color: #5b21b6;
+  font-weight: 700;
+}
 .product-badge.trend {
   background: #ffe7d6;
   color: #8a3b0a;

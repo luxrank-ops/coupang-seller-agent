@@ -152,6 +152,62 @@ test("좁은 화면에서 급등 검색 폼과 결과 헤더가 화면 밖으로
   expect(formOverflow.page).toBeLessThanOrEqual(0);
 });
 
+test("오늘 등록 후보의 하이티켓 트랙 배지가 좁은 화면에서도 넘치지 않는다", async ({ page }) => {
+  const highticketQueue = {
+    ...queue,
+    highticketCount: 1,
+    highticketReadyCount: 1,
+    candidates: [
+      {
+        ...queue.candidates[0],
+        name: "[테스트] 공구함 카트 대형 이동식 수납함 3단",
+        wholesalePrice: 186170,
+        track: "highticket",
+        highticket: {
+          eligible: true,
+          inRange: true,
+          overCap: false,
+          netProfitAfterReturn: 35038,
+          passed: true,
+          note: "186,170원 · 하이티켓 트랙 통과",
+        },
+        marginAtLowest: {
+          marketPrice: 249000,
+          salePrice: 248900,
+          undercut: 100,
+          coupangFeeRate: 0.108,
+          coupangFee: 26881,
+          totalCost: 189170,
+          netProfit: 55038,
+          marginRate: 22.1,
+          isLoss: false,
+          verdict: "ok",
+        },
+        checks: [],
+      },
+    ],
+  };
+  await page.route("**/api/trending/queue**", (route) =>
+    route.fulfill({ json: highticketQueue }),
+  );
+  await openView(page, "trending");
+  await page.locator('#trendingView [data-action="trend-queue"]').click();
+  await expect(page.locator("#trendQueue")).toBeVisible();
+  await expect(page.locator("#trendQueue .verdict.highticket")).toContainText(
+    "하이티켓 트랙",
+  );
+  await expect(page.locator("#trendQueue")).toContainText("하이티켓 트랙 1건");
+  await expect(page.locator("#trendQueue")).toContainText(
+    "하이티켓 순마진(반품비 반영) +35,038원",
+  );
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+  const badge = await page.locator("#trendQueue .verdict.highticket").boundingBox();
+  expect(badge.x + badge.width).toBeLessThanOrEqual(page.viewportSize().width);
+});
+
 test("상세와 오늘 등록 후보에서 쿠팡 최저가 검색 링크를 연다", async ({ page }) => {
   await page.locator(".product-name").first().click();
   await expect(page.locator("#productDialog")).toBeVisible();

@@ -807,6 +807,15 @@ export function interleaveBySource(sorted, limit) {
 export const DAILY_QUOTA = 3;
 export const HARD_CAP = 5;
 
+/** 일반 트랙(공급가 10만 원 이하) 상한. */
+export const STANDARD_PRICE_CAP = 100000;
+/** 하이티켓 트랙 상한(공급가 25만 원 이하). */
+export const HIGHTICKET_PRICE_CAP = 250000;
+/** 위탁 반품 왕복 배송비 전산 상한(원). */
+export const HIGHTICKET_RETURN_COST = 20000;
+/** 하이티켓 트랙 최소 순마진(원) — 왕복 반품비를 뺀 최저가 기준 순마진. */
+export const HIGHTICKET_MIN_NET_MARGIN = 20000;
+
 /** 지재권(브랜드·캐릭터) 키워드 — 제목에 있으면 자동 등록 대상에서 제외한다. */
 export const BRAND_WORDS = [
   "나이키", "아디다스", "뉴발란스", "푸마", "반스", "컨버스", "크록스",
@@ -835,6 +844,64 @@ export const REVIEW_WORDS = [
 function keywordHit(name, words) {
   const lowered = name.toLocaleLowerCase("ko-KR");
   return words.filter((word) => lowered.includes(word.toLocaleLowerCase("ko-KR")));
+}
+
+/**
+ * 하이티켓(고단가) 트랙 판정.
+ * - 일반 트랙: 공급가 10만 원 이하(기존 규칙 유지).
+ * - 하이티켓 트랙: 공급가 10만 원 초과 ~ 25만 원 이하 + 왕복 반품비 2만 원·쿠팡 수수료를
+ *   반영한 순마진이 2만 원 이상이면 ready로 허용한다.
+ * 순마진은 쿠팡 최저가 - 100원 판매가 기준(marginAtLowest.netProfit)에서 왕복 반품비를
+ * 추가로 뺀 값이다. 최저가를 모르면 순마진을 확인할 수 없으므로 통과시키지 않는다.
+ */
+export function assessHighticketTrack(wholesalePrice, marginAtLowest) {
+  const price = Number(wholesalePrice);
+  const known =
+    wholesalePrice !== null &&
+    wholesalePrice !== undefined &&
+    String(wholesalePrice).trim() !== "" &&
+    Number.isFinite(price);
+  const empty = {
+    eligible: false,
+    inRange: false,
+    overCap: false,
+    netProfitAfterReturn: null,
+    passed: false,
+  };
+  if (!known) return { ...empty, note: "공급가 미확인" };
+  if (price <= STANDARD_PRICE_CAP) {
+    return {
+      ...empty,
+      note: `${won(price)} · 일반 트랙(공급가 ${won(STANDARD_PRICE_CAP)} 이하)`,
+    };
+  }
+  const netProfitAfterReturn = marginAtLowest
+    ? marginAtLowest.netProfit - HIGHTICKET_RETURN_COST
+    : null;
+  if (price > HIGHTICKET_PRICE_CAP) {
+    return {
+      ...empty,
+      overCap: true,
+      netProfitAfterReturn,
+      note: `${won(price)} · 하이티켓 트랙 상한(${won(HIGHTICKET_PRICE_CAP)}) 초과 — 사람 확인`,
+    };
+  }
+  const base = { ...empty, eligible: true, inRange: true, netProfitAfterReturn };
+  if (netProfitAfterReturn === null) {
+    return {
+      ...base,
+      note: `${won(price)} · 하이티켓 트랙: 쿠팡 최저가를 입력해야 왕복 반품비 ${won(HIGHTICKET_RETURN_COST)} 반영 순마진을 확인할 수 있음`,
+    };
+  }
+  const passed = netProfitAfterReturn >= HIGHTICKET_MIN_NET_MARGIN;
+  const signed = `${netProfitAfterReturn > 0 ? "+" : netProfitAfterReturn < 0 ? "−" : ""}${won(Math.abs(netProfitAfterReturn))}`;
+  return {
+    ...base,
+    passed,
+    note: passed
+      ? `${won(price)} · 하이티켓 트랙 통과: 왕복 반품비 ${won(HIGHTICKET_RETURN_COST)} 반영 순마진 ${signed} (기준 ${won(HIGHTICKET_MIN_NET_MARGIN)} 이상)`
+      : `${won(price)} · 하이티켓 트랙 미충족: 왕복 반품비 ${won(HIGHTICKET_RETURN_COST)} 반영 순마진 ${signed} (기준 ${won(HIGHTICKET_MIN_NET_MARGIN)} 이상 필요)`,
+  };
 }
 
 /**
@@ -880,6 +947,7 @@ export function buildRegistrationQueue(products, options = {}) {
       shippingFee: product.shippingFee,
       marketPrice,
     });
+    const highticket = assessHighticketTrack(product.wholesalePrice, marginAtLowest);
     const checks = [
       {
         key: "stock",
@@ -912,12 +980,12 @@ export function buildRegistrationQueue(products, options = {}) {
       },
       {
         key: "price_cap",
-        label: "위탁 반품 리스크(공급가 10만 원 이하)",
-        ok: product.wholesalePrice !== null && product.wholesalePrice <= 100000,
-        note:
-          product.wholesalePrice === null
-            ? "공급가 미확인"
-            : `${product.wholesalePrice.toLocaleString("ko-KR")}원`,
+        label: "위탁 반품 리스크(공급가 10만 원 이하 또는 하이티켓 트랙)",
+        ok:
+          (product.wholesalePrice !== null &&
+            product.wholesalePrice <= STANDARD_PRICE_CAP) ||
+          highticket.passed,
+        note: highticket.note,
       },
       {
         key: "kc",
@@ -944,6 +1012,8 @@ export function buildRegistrationQueue(products, options = {}) {
     const failed = checks.filter((check) => !check.ok && !check.pending);
     const lossBlocked = marginAtLowest?.isLoss === true;
     const verdict = block.length > 0 || lossBlocked ? "block" : failed.length === 0 && marginAtLowest?.verdict !== "thin" ? "ready" : "review";
+    // 하이티켓 트랙 통과: 모든 검수를 통과해 ready가 된 고단가(10만 원 초과) 후보만 표시한다.
+    const track = verdict === "ready" && highticket.passed ? "highticket" : "standard";
     return {
       id: product.id,
       name: product.name,
@@ -968,6 +1038,8 @@ export function buildRegistrationQueue(products, options = {}) {
       marketPrice,
       checks,
       verdict,
+      track,
+      highticket,
       reasons: lossBlocked && marginAtLowest
         ? [
             `역마진 자동 차단: 최저가 ${won(marginAtLowest.marketPrice)} - 100원 = ${won(marginAtLowest.salePrice)}에서 순마진 ${marginAtLowest.netProfit > 0 ? "+" : "−"}${won(Math.abs(marginAtLowest.netProfit))}`,
@@ -984,6 +1056,7 @@ export function buildRegistrationQueue(products, options = {}) {
       (a.rank ?? 999) - (b.rank ?? 999),
   );
   const ready = evaluated.filter((item) => item.verdict === "ready");
+  const highticketReady = ready.filter((item) => item.track === "highticket");
   const remaining = Math.max(0, DAILY_QUOTA - registeredToday);
   const verdictCounts = { ready: 0, review: 0, block: 0 };
   const blockedHits = new Map();
@@ -1004,6 +1077,14 @@ export function buildRegistrationQueue(products, options = {}) {
     remaining,
     recommendedNow: Math.min(limit, remaining),
     readyCount: ready.length,
+    highticketCount: evaluated.filter((item) => item.track === "highticket").length,
+    highticketReadyCount: highticketReady.length,
+    highticketRules: {
+      standardPriceCap: STANDARD_PRICE_CAP,
+      priceCap: HIGHTICKET_PRICE_CAP,
+      returnCost: HIGHTICKET_RETURN_COST,
+      minNetMargin: HIGHTICKET_MIN_NET_MARGIN,
+    },
     evaluatedTotal: evaluated.length,
     verdictCounts,
     marginCheckedCount: evaluated.filter((item) => item.marginAtLowest).length,
@@ -1026,6 +1107,7 @@ export function buildRegistrationQueue(products, options = {}) {
       "쿠팡 최저가를 확인한 상품은 최저가 -100원 판매가에서 도매 원가·배송비·수수료를 뺀 순마진이 0원 이하면 역마진으로 보고 자동 등록 후보에서 차단한다.",
       "순마진율이 5% 미만인 상품은 자동 등록하지 않고 사람이 확인한다.",
       "반품비 왕복 2만 원(전산 상한)을 감안해 공급가 10만 원 이하 위탁 상품을 우선한다.",
+      "하이티켓 트랙: 공급가 10만 원 초과~25만 원 이하 상품은 실재고 확인·MOQ 1개·지재권/금지어(58종)·KC 검토(31종) 통과와 함께 왕복 반품비 2만 원을 뺀 최저가 기준 순마진이 2만 원 이상일 때만 ready로 허용한다. 공급가 25만 원 초과는 기존처럼 사람이 확인한다.",
     ],
     nextStep:
       "이 큐는 피클 정기 액션이 브라우저로 WING에 등록할 때 후보·검수 근거로 쓴다. verdict=ready만 자동 등록 대상으로 삼고, review는 사용자 확인 후 등록한다.",

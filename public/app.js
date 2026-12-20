@@ -1190,10 +1190,18 @@ function renderTrendQueue() {
       const riskLabel = risk
         ? `<span class="verdict ${risk.isLoss ? "block" : risk.verdict === "thin" ? "review" : "ready"}">${risk.isLoss ? "역마진 차단" : risk.verdict === "thin" ? "마진 주의" : "최저가 흑자"}</span>`
         : '<span class="verdict review">최저가 확인 필요</span>';
-      return `<li class="trend-queue-item"><div class="trend-queue-top"><span class="verdict ${verdict.tone}">${verdict.label}</span>${riskLabel}<span class="trend-queue-name">${esc(item.name)}</span></div><p class="trend-queue-figures">${esc(item.sourceName || "")} · 공급가 ${money(item.wholesalePrice)} · 권장가 ${money(item.estimate?.salePrice)} · 예상 이익 ${item.estimate ? money(item.estimate.netProfit) : "계산 불가"}${risk ? ` · 최저가 ${money(risk.marketPrice)} → 판매가 ${money(risk.salePrice)} · 순마진 ${risk.netProfit > 0 ? "+" : ""}${money(risk.netProfit)}` : ""}${item.rank ? ` · ${esc(item.rankScope || "")} ${item.rank}위` : ""}</p><div class="queue-market"><input type="number" min="1" max="100000000" step="1" inputmode="numeric" data-market-for="${esc(item.id)}" value="${risk?.marketPrice ?? marketPriceOf(item.product || {}) ?? ""}" placeholder="쿠팡 동급 최저가" aria-label="${esc(item.name)} 쿠팡 동급 최저가" /><button class="button button-secondary button-small" data-action="queue-market" data-id="${esc(item.id)}">최저가 저장·판정</button></div>${marketSearchHint(item.name)}<ul class="trend-checks">${failed.map((check) => `<li>${esc(check.pending ? "확인 필요" : "미충족")} · ${esc(check.label)} (${esc(check.note)})</li>`).join("") || "<li>검수 항목을 모두 통과했습니다.</li>"}</ul>${product ? `<button class="text-button" data-action="select" data-id="${esc(item.id)}" ${risk?.isLoss ? "disabled" : ""}>${state.selected.has(item.id) ? "판매 후보에서 빼기" : risk?.isLoss ? "역마진 · 담기 차단" : "판매 후보에 담기"}</button>` : ""}</li>`;
+      const trackLabel =
+        item.track === "highticket"
+          ? `<span class="verdict highticket" title="공급가 10만 원 초과~25만 원 이하 · 왕복 반품비 2만 원 반영 순마진 2만 원 이상">💎 하이티켓 트랙</span>`
+          : "";
+      const highticketFigure =
+        item.highticket?.passed && Number.isFinite(item.highticket.netProfitAfterReturn)
+          ? ` · 하이티켓 순마진(반품비 반영) +${money(item.highticket.netProfitAfterReturn)}`
+          : "";
+      return `<li class="trend-queue-item"><div class="trend-queue-top"><span class="verdict ${verdict.tone}">${verdict.label}</span>${trackLabel}${riskLabel}<span class="trend-queue-name">${esc(item.name)}</span></div><p class="trend-queue-figures">${esc(item.sourceName || "")} · 공급가 ${money(item.wholesalePrice)} · 권장가 ${money(item.estimate?.salePrice)} · 예상 이익 ${item.estimate ? money(item.estimate.netProfit) : "계산 불가"}${highticketFigure}${risk ? ` · 최저가 ${money(risk.marketPrice)} → 판매가 ${money(risk.salePrice)} · 순마진 ${risk.netProfit > 0 ? "+" : ""}${money(risk.netProfit)}` : ""}${item.rank ? ` · ${esc(item.rankScope || "")} ${item.rank}위` : ""}</p><div class="queue-market"><input type="number" min="1" max="100000000" step="1" inputmode="numeric" data-market-for="${esc(item.id)}" value="${risk?.marketPrice ?? marketPriceOf(item.product || {}) ?? ""}" placeholder="쿠팡 동급 최저가" aria-label="${esc(item.name)} 쿠팡 동급 최저가" /><button class="button button-secondary button-small" data-action="queue-market" data-id="${esc(item.id)}">최저가 저장·판정</button></div>${marketSearchHint(item.name)}<ul class="trend-checks">${failed.map((check) => `<li>${esc(check.pending ? "확인 필요" : "미충족")} · ${esc(check.label)} (${esc(check.note)})</li>`).join("") || "<li>검수 항목을 모두 통과했습니다.</li>"}</ul>${product ? `<button class="text-button" data-action="select" data-id="${esc(item.id)}" ${risk?.isLoss ? "disabled" : ""}>${state.selected.has(item.id) ? "판매 후보에서 빼기" : risk?.isLoss ? "역마진 · 담기 차단" : "판매 후보에 담기"}</button>` : ""}</li>`;
     })
     .join("");
-  box.innerHTML = `<div class="trend-queue-head"><strong>오늘 등록 후보</strong><span>하루 안전 수량 ${queue.dailyQuota}건 · 상한 ${queue.hardCap}건 · 오늘 등록 ${queue.registeredToday}건</span></div><p class="trend-queue-hint">${esc(queue.nextStep || "")}</p><div class="queue-margin-summary"><span>최저가 판정 ${queue.marginCheckedCount || 0}건</span><span class="loss">역마진 차단 ${queue.marginBlockedCount || 0}건</span><span class="thin">마진 주의 ${queue.thinMarginCount || 0}건</span><span>미확인 ${Math.max(0, (queue.evaluatedTotal || 0) - (queue.marginCheckedCount || 0))}건</span></div><ul class="trend-queue-list">${rows}</ul>`;
+  box.innerHTML = `<div class="trend-queue-head"><strong>오늘 등록 후보</strong><span>하루 안전 수량 ${queue.dailyQuota}건 · 상한 ${queue.hardCap}건 · 오늘 등록 ${queue.registeredToday}건</span></div><p class="trend-queue-hint">${esc(queue.nextStep || "")}</p><div class="queue-margin-summary"><span>최저가 판정 ${queue.marginCheckedCount || 0}건</span><span class="loss">역마진 차단 ${queue.marginBlockedCount || 0}건</span><span class="thin">마진 주의 ${queue.thinMarginCount || 0}건</span><span class="highticket">하이티켓 트랙 ${queue.highticketCount || 0}건</span><span>미확인 ${Math.max(0, (queue.evaluatedTotal || 0) - (queue.marginCheckedCount || 0))}건</span></div><ul class="trend-queue-list">${rows}</ul>`;
 }
 
 function renderTrending() {
@@ -1389,7 +1397,15 @@ function renderAgentsQueue(agents) {
     .map((item) => {
       const verdict = VERDICTS[item.verdict] || VERDICTS.review;
       const failed = (item.checks || []).filter((check) => !check.ok);
-      return `<li class="trend-queue-item"><div class="trend-queue-top"><span class="verdict ${verdict.tone}">${verdict.label}</span><span class="trend-queue-name">${esc(item.name)}</span></div><p class="trend-queue-figures">${esc(item.sourceName)} · 공급가 ${money(item.wholesalePrice)} · 권장가 ${money(item.estimate?.salePrice)} · 예상 이익 ${item.estimate ? money(item.estimate.netProfit) : "계산 불가"}${item.rank ? ` · ${esc(item.rankScope || "")} ${item.rank}위` : ""}</p><ul class="trend-checks">${failed.map((check) => `<li>${esc(check.pending ? "확인 필요" : "미충족")} · ${esc(check.label)} (${esc(check.note)})</li>`).join("") || "<li>검수 항목을 모두 통과했습니다.</li>"}</ul></li>`;
+      const trackLabel =
+        item.track === "highticket"
+          ? `<span class="verdict highticket" title="공급가 10만 원 초과~25만 원 이하 · 왕복 반품비 2만 원 반영 순마진 2만 원 이상">💎 하이티켓 트랙</span>`
+          : "";
+      const highticketFigure =
+        item.highticket?.passed && Number.isFinite(item.highticket.netProfitAfterReturn)
+          ? ` · 하이티켓 순마진(반품비 반영) +${money(item.highticket.netProfitAfterReturn)}`
+          : "";
+      return `<li class="trend-queue-item"><div class="trend-queue-top"><span class="verdict ${verdict.tone}">${verdict.label}</span>${trackLabel}<span class="trend-queue-name">${esc(item.name)}</span></div><p class="trend-queue-figures">${esc(item.sourceName)} · 공급가 ${money(item.wholesalePrice)} · 권장가 ${money(item.estimate?.salePrice)} · 예상 이익 ${item.estimate ? money(item.estimate.netProfit) : "계산 불가"}${highticketFigure}${item.rank ? ` · ${esc(item.rankScope || "")} ${item.rank}위` : ""}</p><ul class="trend-checks">${failed.map((check) => `<li>${esc(check.pending ? "확인 필요" : "미충족")} · ${esc(check.label)} (${esc(check.note)})</li>`).join("") || "<li>검수 항목을 모두 통과했습니다.</li>"}</ul></li>`;
     })
     .join("");
   box.innerHTML = `<div class="trend-queue-head"><strong>오늘 등록 큐</strong><span>하루 안전 ${queue.dailyQuota}건 · 상한 ${queue.hardCap}건 · 오늘 등록 ${queue.registeredToday}건 · 남은 ${queue.remaining}건</span></div><ul class="trend-queue-list">${rows || '<li class="trend-queue-item">조건에 맞는 후보가 없습니다.</li>'}</ul>`;
