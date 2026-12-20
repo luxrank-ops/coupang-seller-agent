@@ -5061,3 +5061,75 @@ body:has(dialog[open]) {
 }
 
 
+
+/* ── 쿠팡 최저가 검색 링크 ─────────────────────────────────────────── */
+.market-search-hint {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.market-search-hint a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  color: var(--primary);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.market-search-hint a span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.market-search-hint .icon {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+}
+
+/* ── 모바일(≤760px) 급등·AI 운영팀 히어로 세로 배치 및 가로 넘침 수정 ── */
+@media (max-width: 760px) {
+  .trending-hero,
+  .agents-hero {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 16px;
+    min-height: 0;
+  }
+  .trending-hero .hero-copy,
+  .agents-hero .hero-copy {
+    max-width: 100%;
+  }
+  .trending-hero h1,
+  .agents-hero h1 {
+    max-width: none;
+  }
+  .trending-controls .search-form {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+  .trending-hero-actions {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 540px) {
+  .trending-hero h1,
+  .agents-hero h1 {
+    max-width: none;
+    font-size: 28px;
+  }
+  .results-title {
+    flex-wrap: wrap;
+    white-space: normal;
+    row-gap: 4px;
+  }
+  .results-title > span {
+    white-space: nowrap;
+  }
+}
