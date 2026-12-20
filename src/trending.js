@@ -815,6 +815,8 @@ export const HIGHTICKET_PRICE_CAP = 250000;
 export const HIGHTICKET_RETURN_COST = 20000;
 /** 하이티켓 트랙 최소 순마진(원) — 왕복 반품비를 뺀 최저가 기준 순마진. */
 export const HIGHTICKET_MIN_NET_MARGIN = 20000;
+/** 소량 재고 사전 차단 기준 — 확인된 공급처 재고가 이 값 미만이면 ready가 아닌 review로 보류한다. */
+export const LOW_STOCK_THRESHOLD = 15;
 
 /** 지재권(브랜드·캐릭터) 키워드 — 제목에 있으면 자동 등록 대상에서 제외한다. */
 export const BRAND_WORDS = [
@@ -844,6 +846,38 @@ export const REVIEW_WORDS = [
 function keywordHit(name, words) {
   const lowered = name.toLocaleLowerCase("ko-KR");
   return words.filter((word) => lowered.includes(word.toLocaleLowerCase("ko-KR")));
+}
+
+const STOCK_QUANTITY_FIELDS = [
+  "inventory",
+  "stock",
+  "qty",
+  "quantity",
+  "stockQty",
+  "stock_qty",
+  "stockQuantity",
+];
+
+function parseStockCount(value) {
+  if (typeof value === "number")
+    return Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+  if (typeof value === "string") {
+    const normalized = value.trim().replace(/,/g, "");
+    if (/^\d+(?:\.\d+)?$/.test(normalized)) return Math.floor(Number(normalized));
+    if (/^(품절|sold\s*out|soldout|out\s*of\s*stock|out_of_stock)$/i.test(normalized))
+      return 0;
+  }
+  return null;
+}
+
+/** 공급처 재고 수량(확인된 값)을 읽는다. 없거나 해석할 수 없으면 null(미확인). */
+export function getStockQuantity(product) {
+  if (!product || typeof product !== "object") return null;
+  for (const field of STOCK_QUANTITY_FIELDS) {
+    const count = parseStockCount(product[field]);
+    if (count !== null) return count;
+  }
+  return null;
 }
 
 /**
@@ -948,15 +982,39 @@ export function buildRegistrationQueue(products, options = {}) {
       marketPrice,
     });
     const highticket = assessHighticketTrack(product.wholesalePrice, marginAtLowest);
+    const stockQuantity = getStockQuantity(product);
+    const outOfStock = product.inStock === false || stockQuantity === 0;
+    const lowStock =
+      stockQuantity !== null &&
+      stockQuantity > 0 &&
+      stockQuantity < LOW_STOCK_THRESHOLD;
     const checks = [
       {
         key: "stock",
         label: "실재고(판매중) 확인",
-        ok: product.inStock === true,
-        note:
-          product.inStock === true
-            ? "공급사가 판매중으로 응답"
+        ok: product.inStock === true && !outOfStock,
+        note: outOfStock
+          ? stockQuantity === 0
+            ? "재고 0개(품절)"
+            : "공급사가 품절로 응답"
+          : product.inStock === true
+            ? stockQuantity !== null
+              ? `공급사가 판매중으로 응답 · 재고 ${stockQuantity.toLocaleString("ko-KR")}개`
+              : "공급사가 판매중으로 응답"
             : "재고·판매상태를 공급사 페이지에서 확인해야 함",
+      },
+      {
+        key: "stock_level",
+        label: `소량 재고 사전 차단(${LOW_STOCK_THRESHOLD}개 미만)`,
+        ok: !lowStock && stockQuantity !== 0,
+        note:
+          stockQuantity === null
+            ? "재고 수량 미확인(공급사 확인 필요 · 기존 실재고 확인 기준 적용)"
+            : stockQuantity === 0
+              ? "재고 0개(품절)"
+              : lowStock
+                ? `소량 재고 품절 위험: 재고 ${LOW_STOCK_THRESHOLD}개 미만(현재 ${stockQuantity.toLocaleString("ko-KR")}개)`
+                : `재고 ${stockQuantity.toLocaleString("ko-KR")}개(${LOW_STOCK_THRESHOLD}개 이상)`,
       },
       {
         key: "moq",
@@ -1027,6 +1085,8 @@ export function buildRegistrationQueue(products, options = {}) {
       shippingFee: product.shippingFee,
       minOrder: product.minOrder,
       inStock: product.inStock,
+      stockQuantity,
+      lowStock,
       rank: product.rank ?? null,
       rankScope: product.rankScope || null,
       rankDelta: product.rankDelta ?? null,
@@ -1090,6 +1150,7 @@ export function buildRegistrationQueue(products, options = {}) {
     marginCheckedCount: evaluated.filter((item) => item.marginAtLowest).length,
     marginBlockedCount: evaluated.filter((item) => item.marginAtLowest?.isLoss)
       .length,
+    lowStockCount: evaluated.filter((item) => item.lowStock).length,
     thinMarginCount: evaluated.filter(
       (item) => item.marginAtLowest?.verdict === "thin",
     ).length,
@@ -1108,6 +1169,7 @@ export function buildRegistrationQueue(products, options = {}) {
       "순마진율이 5% 미만인 상품은 자동 등록하지 않고 사람이 확인한다.",
       "반품비 왕복 2만 원(전산 상한)을 감안해 공급가 10만 원 이하 위탁 상품을 우선한다.",
       "하이티켓 트랙: 공급가 10만 원 초과~25만 원 이하 상품은 실재고 확인·MOQ 1개·지재권/금지어(58종)·KC 검토(31종) 통과와 함께 왕복 반품비 2만 원을 뺀 최저가 기준 순마진이 2만 원 이상일 때만 ready로 허용한다. 공급가 25만 원 초과는 기존처럼 사람이 확인한다.",
+      `소량 재고 사전 차단: 공급처 재고가 ${LOW_STOCK_THRESHOLD}개 미만(1~${LOW_STOCK_THRESHOLD - 1}개)으로 확인된 상품은 소량 재고 품절 위험으로 보고 ready가 아닌 review로 보류한다. 재고 0개·품절은 기존 실재고 검사에서 review, 재고 미확인 상품은 기존 실재고 확인 기준을 따른다.`,
     ],
     nextStep:
       "이 큐는 피클 정기 액션이 브라우저로 WING에 등록할 때 후보·검수 근거로 쓴다. verdict=ready만 자동 등록 대상으로 삼고, review는 사용자 확인 후 등록한다.",
