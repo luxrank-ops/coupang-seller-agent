@@ -41,6 +41,7 @@ import {
   handleRegisterQueue,
   RegisterQueueDurableObject,
 } from "./registerQueue.js";
+import { getSnsMatch, getSnsTrends } from "./snsTrends.js";
 
 // Durable Object 클래스는 워커 엔트리에서 export 해야 바인딩된다.
 export { RegisterQueueDurableObject };
@@ -197,6 +198,8 @@ export default {
         "/api/idea-products": "GET",
         "/api/trending": "GET",
         "/api/trending/queue": "GET",
+        "/api/sns-trends": "GET",
+        "/api/sns-trends/match": "GET",
         "/api/margin/assess": "MULTI",
         "/api/agents/status": "GET",
         "/api/agents/run": "POST",
@@ -289,6 +292,18 @@ export default {
           () => collectTrending(env, url.searchParams, { ctx, origin: url.origin }),
           180,
         );
+      }
+
+      if (url.pathname === "/api/sns-trends") {
+        // 최근 7일 SNS·검색 인기 키워드 — 엣지·메모리 6시간 캐시, refresh=1이면 다시 수집한다.
+        return json(
+          await getSnsTrends(env, url, { ctx, origin: url.origin }),
+        );
+      }
+
+      if (url.pathname === "/api/sns-trends/match") {
+        // SNS 키워드의 4대 소싱처 실매칭 요약(도매꾹·도매매·오너클랜·도매의신, 5분 캐시).
+        return json(await getSnsMatch(env, url, { ctx, origin: url.origin }));
       }
 
       if (url.pathname === "/api/trending/queue") {

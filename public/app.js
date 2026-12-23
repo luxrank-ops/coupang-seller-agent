@@ -61,6 +61,7 @@ const QUEUE_FILTERS = [
   { id: "registered", label: "등록완료" },
   { id: "hold", label: "보류·반려" },
   { id: "trending", label: "🔥 급등" },
+  { id: "sns", label: "📣 SNS" },
 ];
 const money = (value) =>
   value === null || value === undefined
@@ -81,7 +82,7 @@ try {
 const saved = loadWorkspace(browserStorage);
 const urlParams = new URLSearchParams(location.search);
 const state = {
-  view: ["favorites", "preparation", "agents", "registerqueue", "trending"].includes(
+  view: ["favorites", "preparation", "agents", "registerqueue", "trending", "sns"].includes(
     location.hash.slice(1),
   )
     ? location.hash.slice(1)
@@ -146,6 +147,19 @@ const state = {
     queueOpen: false,
     queueLoading: false,
   },
+  // SNS 인기 탭 — 최근 7일 SNS·검색 인기 키워드와 카테고리·검색·4곳 매칭 상태.
+  sns: {
+    items: [],
+    meta: null,
+    loading: false,
+    loaded: false,
+    error: "",
+    category: "all",
+    query: "",
+    match: {},
+  },
+  // SNS 키워드에서 출발한 검색의 맥락(상품에 붙여 등록 대기열까지 이어준다).
+  snsOrigin: null,
   agents: {
     data: null,
     loading: false,
@@ -165,6 +179,7 @@ const state = {
       rejected: 0,
       cancelled: 0,
       trending: 0,
+      sns: 0,
       pending: 0,
       total: 0,
     },
@@ -241,6 +256,7 @@ function currentProducts() {
 function renderCurrentView() {
   if (state.view === "preparation") renderPreparation();
   else if (state.view === "trending") renderTrending();
+  else if (state.view === "sns") renderSns();
   else if (state.view === "agents") renderAgents();
   else if (state.view === "registerqueue") renderRegisterQueue();
   else renderCatalog();
@@ -542,6 +558,16 @@ function renderCatalog() {
   const base = currentProducts(),
     active = filters(),
     priceValid = validatePriceFilters();
+  const banner = $("snsOriginBanner");
+  if (banner) {
+    if (state.view === "discover" && state.mode === "live" && state.snsOrigin) {
+      banner.hidden = false;
+      banner.innerHTML = `<span class="sns-origin-chip">${icon("megaphone")}SNS 인기 출발</span> 최근 7일 SNS 인기 ‘<strong>${esc(state.snsOrigin.keyword)}</strong>’${state.snsOrigin.trendRank ? ` #${state.snsOrigin.trendRank}` : ""} 키워드로 검색 중입니다. 이 결과에서 담은 상품은 등록 큐에 <strong>📣 SNS</strong> 배지로 저장됩니다. <button type="button" class="text-button" data-action="sns-back" data-sns-keyword="${esc(state.snsOrigin.keyword)}">SNS 인기로 돌아가기</button>`;
+    } else {
+      banner.hidden = true;
+      banner.innerHTML = "";
+    }
+  }
   const products = priceValid ? filterProducts(base, active) : [];
   renderCategories(base, active);
   renderNotice();
@@ -623,6 +649,7 @@ function resetFilters(includeQuery = false) {
     $(key).checked = false;
   if (includeQuery) {
     state.query = "";
+    state.snsOrigin = null;
     $("searchInput").value = "";
   }
   state.page = 1;
@@ -635,6 +662,7 @@ function setView(view, initial = false) {
       "onestop",
       "monitor",
       "trending",
+      "sns",
       "registerqueue",
       "favorites",
       "preparation",
@@ -662,6 +690,7 @@ function setView(view, initial = false) {
     onestop: "URL 원스톱",
     monitor: "가격·품절 모니터링",
     trending: "급등 상품",
+    sns: "SNS 인기",
     registerqueue: "등록 큐",
     favorites: "관심 상품",
     preparation: "판매 준비",
@@ -671,6 +700,7 @@ function setView(view, initial = false) {
   $("catalogView").hidden =
     view === "preparation" ||
     view === "trending" ||
+    view === "sns" ||
     view === "registerqueue" ||
     view === "agents" ||
     view === "onestop" ||
@@ -678,6 +708,7 @@ function setView(view, initial = false) {
   $("oneStopView").hidden = view !== "onestop";
   $("monitorView").hidden = view !== "monitor";
   $("trendingView").hidden = view !== "trending";
+  $("snsView").hidden = view !== "sns";
   $("registerQueueView").hidden = view !== "registerqueue";
   $("agentsView").hidden = view !== "agents";
   $("prepareView").hidden = view !== "preparation";
@@ -700,6 +731,9 @@ function setView(view, initial = false) {
   } else if (view === "trending") {
     renderTrending();
     if (!state.trending.items.length && !state.trending.loading) loadTrending();
+  } else if (view === "sns") {
+    renderSns();
+    if (!state.sns.loaded && !state.sns.loading) loadSns();
   } else if (view === "registerqueue") {
     renderRegisterQueue();
     loadRegisterQueue();
@@ -1191,11 +1225,21 @@ async function searchLive(append = false) {
       state.view !== "discover"
     )
       return;
+    const origin = Boolean(
+      state.snsOrigin &&
+        state.snsOrigin.keyword === query &&
+        state.snsOrigin.originTag === "sns",
+    )
+      ? state.snsOrigin
+      : null;
+    const incoming = origin
+      ? data.products.map((product) => ({ ...product, searchOrigin: origin }))
+      : data.products;
     state.liveProducts = [
       ...new Map(
         (append
-          ? [...state.liveProducts, ...data.products]
-          : data.products
+          ? [...state.liveProducts, ...incoming]
+          : incoming
         ).map((product) => [product.id, product]),
       ).values(),
     ];
@@ -1433,6 +1477,355 @@ async function loadTrendQueue() {
   }
 }
 
+/* ── SNS 인기 (최근 7일 SNS·검색 인기 키워드) ────────────────────────────
+ * SNS 인기 카드 → 상품 검색(searchOrigin 를 상품에 붙임) → 판매 준비 →
+ * 등록 대기열(originTag:"sns", trendScope, trendRank)까지 같은 맥락을 잔달한다.
+ */
+const SNS_FALLBACK_CATEGORIES = [
+  { id: "all", name: "전체" },
+  { id: "living", name: "생활·수납" },
+  { id: "winter", name: "겨울·방한" },
+  { id: "camping", name: "차량·캠핑" },
+  { id: "kitchen", name: "주방·살림" },
+  { id: "petbeauty", name: "반려·뷰티" },
+  { id: "digital", name: "디지털·문구" },
+];
+const SNS_SOURCE_NAMES = {
+  domeggook: "도매꾹",
+  domemae: "도매매",
+  ownerclan: "오너클랜",
+  domesin: "도매의신",
+};
+const SNS_SOURCE_BADGES = {
+  "naver-shopping": { label: "네이버 쇼핑인사이트", tone: "naver" },
+  "google-trends": { label: "Google 트렌드", tone: "google" },
+  "wholesale-cross": { label: "도매 검증됨", tone: "cross" },
+};
+
+function snsVisibleItems() {
+  const sns = state.sns;
+  const needle = sns.query.trim().toLocaleLowerCase("ko-KR");
+  const filtered = sns.items.filter((item) => {
+    if (sns.category !== "all" && item.category !== sns.category) return false;
+    if (!needle) return true;
+    return (
+      String(item.keyword || "").toLocaleLowerCase("ko-KR").includes(needle) ||
+      String(item.signalSummary || "").toLocaleLowerCase("ko-KR").includes(needle) ||
+      String(item.categoryLabel || "").toLocaleLowerCase("ko-KR").includes(needle)
+    );
+  });
+  return filtered.map((item, index) => ({ ...item, rank: index + 1, overallRank: item.rank }));
+}
+
+function renderSnsMatch(keyword) {
+  const entry = state.sns.match[keyword];
+  if (!entry) return "";
+  if (entry.loading)
+    return `<div class="sns-match-panel"><p class="sns-match-head"><span class="spinner"></span>4대 소싱처에서 ‘${esc(keyword)}’를 검색하는 중입니다…</p></div>`;
+  if (entry.error && !entry.data)
+    return `<div class="sns-match-panel"><p class="sns-match-head sns-match-error">${esc(entry.error)}</p><button type="button" class="text-button" data-action="sns-match" data-sns-keyword="${esc(keyword)}">다시 시도</button></div>`;
+  const data = entry.data;
+  if (!data) return "";
+  const rows = Object.keys(SNS_SOURCE_NAMES)
+    .map((sourceId) => {
+      const source = data.sources?.[sourceId];
+      if (!source) return "";
+      const priceText = source.ok
+        ? source.minPrice
+          ? money(source.minPrice) +
+            (source.maxPrice && source.maxPrice !== source.minPrice
+              ? "~" + money(source.maxPrice)
+              : "")
+          : "가격 미표시"
+        : "";
+      const canView = source.ok && Number(source.total) > 0;
+      return `<li class="sns-match-row ${source.ok ? "ok" : "fail"}"><span class="sns-match-name">${esc(source.name || SNS_SOURCE_NAMES[sourceId])}</span>${
+        source.ok
+          ? `<span class="sns-match-count"><strong>${Number(source.total || 0).toLocaleString("ko-KR")}건</strong> · 표시 ${source.matched}건</span><span class="sns-match-price">최저 공급가 ${esc(priceText)}</span>`
+          : `<span class="sns-match-error">응답 없음 · ${esc(source.error || "조회 실패")}</span>`
+      }${canView ? `<button type="button" class="button button-secondary button-small" data-action="sns-source-search" data-sns-source="${sourceId}" data-sns-keyword="${esc(keyword)}">이 소싱처에서 보기</button>` : ""}</li>`;
+    })
+    .join("");
+  const summary = data.summary || {};
+  return `<div class="sns-match-panel"><p class="sns-match-head">4대 소싱처 실매칭 · 관측 ${esc(kstTime(data.observedAt))}${entry.error ? " · 재조회 실패로 이전 결과 표시" : ""}</p><ul class="sns-match-list">${rows}</ul><p class="sns-match-summary">응답 ${summary.okCount ?? 0}곳 · 미응답 ${(summary.failed || []).join(", ") || "없음"} · 최저 공급가 ${summary.minPrice ? money(summary.minPrice) : "확인 필요"}</p></div>`;
+}
+
+function renderSnsCard(item) {
+  const keyword = item.keyword;
+  const badges = [];
+  const primary = SNS_SOURCE_BADGES[item.source] || {
+    label: item.sourceLabel || item.source,
+    tone: "naver",
+  };
+  badges.push(
+    `<span class="sns-badge source ${primary.tone}">${esc(item.sourceLabel || primary.label)}</span>`,
+  );
+  for (const extra of item.sources || []) {
+    if (extra.id === item.source) continue;
+    const meta = SNS_SOURCE_BADGES[extra.id];
+    badges.push(
+      `<span class="sns-badge ${extra.id === "wholesale-cross" ? "cross" : "source " + (meta?.tone || "naver")}">${esc(meta?.label || extra.label)}</span>`,
+    );
+  }
+  badges.push(`<span class="sns-badge category">${esc(item.categoryLabel || "")}</span>`);
+  const url = safeExternalUrl(item.sourceUrl);
+  const detail = [];
+  if (item.naverCategory && item.naverRank)
+    detail.push(`${item.naverCategory} ${item.naverRank}위`);
+  if (item.googleTraffic) detail.push(`Google 검색량 ${item.googleTraffic}`);
+  if (item.wholesaleVerified)
+    detail.push(`도매 상품 ${item.wholesaleCount}건에서 확인 (${item.wholesaleSources.join("·")})`);
+  if (item.variants?.length) detail.push(`유사어: ${item.variants.join(", ")}`);
+  const expanded = Boolean(state.sns.match[keyword]);
+  return `<article class="sns-card" data-sns-card="${esc(keyword)}">
+    <div class="sns-card-head"><span class="sns-rank" aria-label="${item.rank}순위">${item.rank}</span><div class="sns-card-title"><h3>${esc(keyword)}</h3><div class="sns-badges">${badges.join("")}</div></div></div>
+    <p class="sns-summary">${esc(item.signalSummary || "")}</p>
+    <p class="sns-detail">${esc(detail.join(" · "))} · 관측 ${esc(kstShort(item.observedAt))}</p>
+    <div class="sns-actions">
+      <button type="button" class="button button-primary button-small" data-action="sns-search" data-sns-keyword="${esc(keyword)}" data-sns-rank="${item.rank}">${icon("search")}상품 검색</button>
+      <button type="button" class="button button-secondary button-small" data-action="sns-match" data-sns-keyword="${esc(keyword)}" aria-expanded="${expanded}">${icon("store")}4곳 매칭 보기</button>
+      ${url ? `<a class="button button-quiet button-small" href="${esc(url)}" target="_blank" rel="noopener noreferrer">원문 ${icon("arrow-up-right")}</a>` : ""}
+    </div>
+    ${renderSnsMatch(keyword)}
+  </article>`;
+}
+
+function renderSns() {
+  const sns = state.sns;
+  const categories = sns.meta?.categories || SNS_FALLBACK_CATEGORIES;
+  const chips = $("snsCategories");
+  if (chips)
+    chips.innerHTML = categories
+      .map((category) => {
+        const active = sns.category === category.id;
+        const count =
+          category.id !== "all" && sns.meta?.categoryCounts
+            ? ` <span class="sns-chip-count">${sns.meta.categoryCounts[category.id] ?? 0}</span>`
+            : "";
+        return `<button type="button" class="trend-chip ${active ? "active" : ""}" data-sns-category="${category.id}" aria-pressed="${active}">${esc(category.name)}${count}</button>`;
+      })
+      .join("");
+  const input = $("snsInput");
+  if (input && document.activeElement !== input) input.value = sns.query;
+  const meta = sns.meta;
+  if (meta) {
+    const s = meta.sources || {};
+    $("snsMeta").innerHTML =
+      `<span>${icon("megaphone")}최근 ${meta.windowDays}일 (${esc(meta.window?.label || "")})</span>` +
+      `<span class="meta-dot">·</span><span>수집 ${esc(kstTime(meta.generatedAt))}</span>` +
+      `<span class="meta-dot">·</span><span>${s.naverShopping?.ok ? "네이버 " + (s.naverShopping.keywordsCollected ?? 0) + "개 수집" : "네이버 미응답"} · ${s.googleTrends?.ok ? "Google " + (s.googleTrends.items ?? 0) + "건" : "Google 미응답"}</span>`;
+  }
+  const sourceBox = $("snsSourceStatus");
+  if (sourceBox) {
+    if (!meta) sourceBox.innerHTML = "";
+    else {
+      const s = meta.sources || {};
+      const cards = [
+        {
+          ok: Boolean(s.naverShopping?.ok),
+          name: "네이버 쇼핑인사이트 인기 검색어",
+          detail: s.naverShopping?.ok
+            ? `${s.naverShopping.categoriesOk}/${s.naverShopping.categoriesRequested}개 분야 정상 · 원문 ${s.naverShopping.keywordsCollected}개 중 ${s.naverShopping.keywordsKept}개 채택 (최근 7일)`
+            : s.naverShopping?.error || "응답 없음",
+        },
+        {
+          ok: Boolean(s.googleTrends?.ok),
+          name: "Google 트렌드 KR 급상승 검색어",
+          detail: s.googleTrends?.ok
+            ? `급상승 ${s.googleTrends.items}건 중 판매 상품 키워드 ${s.googleTrends.shoppingMatched}건`
+            : s.googleTrends?.error || "응답 없음",
+        },
+        {
+          ok: Boolean(s.wholesaleCross?.ok),
+          name: "4대 소싱처 인기 상품 교차",
+          detail: s.wholesaleCross?.ok
+            ? `인기 상품 ${s.wholesaleCross.productsScanned}건에서 ${s.wholesaleCross.keywordsExtracted}개 핵심어 추출 · ${s.wholesaleCross.matched}개 키워드 도매 검증됨`
+            : s.wholesaleCross?.error || "응답 없음",
+        },
+        {
+          ok: false,
+          name: "공개 SNS 실시간 피드",
+          detail:
+            "미연결 — X·Threads 인증 필요, Reddit·trends24 403, YouTube 인기 급상승 비공개 (지어내지 않음)",
+        },
+      ];
+      sourceBox.innerHTML = cards
+        .map(
+          (card) =>
+            `<div class="sns-source ${card.ok ? "ok" : "fail"}"><span class="sns-source-dot" aria-hidden="true"></span><div><strong>${esc(card.name)}</strong><span>${card.ok ? "정상" : "미응답·미연결"} · ${esc(card.detail)}</span></div></div>`,
+        )
+        .join("");
+    }
+  }
+  $("snsError").hidden = !sns.error;
+  $("snsError").innerHTML = sns.error
+    ? esc(sns.error) + '<button data-action="sns-refresh">다시 시도</button>'
+    : "";
+  const visible = snsVisibleItems();
+  $("snsStatus").textContent = sns.loading
+    ? "최근 7일 SNS·검색 인기 키워드를 모으는 중입니다…"
+    : meta
+      ? `${visible.length}개 표시 · 전체 ${sns.items.length}개` +
+        (sns.category !== "all"
+          ? ` · ${categories.find((category) => category.id === sns.category)?.name || ""}`
+          : "") +
+        (sns.query ? ` · ‘${sns.query}’ 검색` : "") +
+        (meta.cache?.hit === "refresh" ? " · 방금 새로 고침" : "")
+      : "";
+  $("snsNotes").innerHTML = meta?.notes?.length
+    ? `<details><summary>수집 소스와 한계</summary><ul>${meta.notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul></details>`
+    : "";
+  const grid = $("snsGrid");
+  if (sns.loading && !sns.items.length) {
+    grid.innerHTML =
+      '<div class="loading-state"><span class="spinner"></span>최근 7일 인기 검색어와 도매 상품을 비교하고 있어요</div>';
+    return;
+  }
+  if (!visible.length) {
+    grid.innerHTML = `<div class="empty-state">${icon("megaphone")}<h2>조건에 맞는 인기 키워드가 없어요</h2><p>카테고리를 ‘전체’로 바꾸거나 검색어를 비우고 다시 확인해보세요.</p>${sns.query || sns.category !== "all" ? '<button class="button button-secondary" data-action="sns-reset">전체 보기</button>' : ""}</div>`;
+    return;
+  }
+  grid.innerHTML = visible.map(renderSnsCard).join("");
+}
+
+async function loadSns(refresh = false) {
+  const sns = state.sns;
+  sns.loading = true;
+  sns.error = "";
+  renderSns();
+  try {
+    const response = await fetch("/api/sns-trends" + (refresh ? "?refresh=1" : ""), {
+      signal: AbortSignal.timeout(45000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok)
+      throw new Error(data.error || "SNS 인기 키워드를 불러오지 못했습니다.");
+    sns.items = Array.isArray(data.items) ? data.items : [];
+    sns.meta = data;
+    sns.loaded = true;
+    sns.match = {};
+  } catch (error) {
+    if (error.name !== "AbortError")
+      sns.error = error.message || "SNS 인기 키워드를 불러오지 못했습니다.";
+  } finally {
+    sns.loading = false;
+    renderSns();
+  }
+}
+
+async function loadSnsMatch(keyword) {
+  const sns = state.sns;
+  const existing = sns.match[keyword];
+  if (existing && !existing.error) {
+    delete sns.match[keyword];
+    renderSns();
+    return;
+  }
+  sns.match[keyword] = { loading: true, data: existing?.data || null, error: "" };
+  renderSns();
+  try {
+    const response = await fetch("/api/sns-trends/match?keyword=" + encodeURIComponent(keyword), {
+      signal: AbortSignal.timeout(40000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok)
+      throw new Error(data.error || "4대 소싱처 매칭을 불러오지 못했습니다.");
+    sns.match[keyword] = { loading: false, data, error: "" };
+  } catch (error) {
+    sns.match[keyword] = {
+      loading: false,
+      data: existing?.data || null,
+      error:
+        error.name === "AbortError"
+          ? "응답 시간이 초과되었습니다."
+          : error.message || "4대 소싱처 매칭을 불러오지 못했습니다.",
+    };
+  } finally {
+    if (state.view === "sns") renderSns();
+  }
+}
+
+/** SNS 키워드에서 상품 소싱 검색으로 이동하고 같은 맥락(searchOrigin)을 상품에 붙인다. */
+function snsSearchFor(keyword, options = {}) {
+  const kw = String(keyword || "").trim().slice(0, 100);
+  if (!kw) {
+    toast("검색할 키워드를 입력해주세요.");
+    return;
+  }
+  if (state.view !== "discover") setView("discover");
+  state.mode = "live";
+  $("dataMode").value = "live";
+  if (options.source && ["domeggook", "domemae", "ownerclan", "domesin"].includes(options.source))
+    state.source = options.source;
+  if (!["domeggook", "domemae", "ownerclan", "domesin"].includes(state.source))
+    state.source = "domeggook";
+  renderSourceFilter();
+  $("sourceFilter").value = state.source;
+  state.query = kw;
+  $("searchInput").value = kw;
+  state.page = 1;
+  state.idea = null;
+  const rank = Number(options.rank);
+  state.snsOrigin = {
+    originTag: "sns",
+    trendScope: `최근 7일 SNS 인기 · ${kw}`.slice(0, 80),
+    trendRank: Number.isFinite(rank) && rank > 0 ? rank : null,
+    keyword: kw,
+  };
+  renderSources();
+  syncUrl();
+  searchLive();
+  window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function snsDirectSearch() {
+  const kw = ($("snsInput")?.value || state.sns.query || "").trim().slice(0, 100);
+  if (!kw) {
+    toast("4대 소싱처에서 검색할 키워드를 입력해주세요.");
+    $("snsInput")?.focus();
+    return;
+  }
+  const match = visibleSnsItems().find(
+    (item) => item.keyword.toLocaleLowerCase("ko-KR") === kw.toLocaleLowerCase("ko-KR"),
+  );
+  snsSearchFor(kw, { rank: match?.rank || null });
+}
+
+/** 판매 준비 화면의 가벼운 연결: 어느 SNS 인기 키워드에서 왔는지와 돌아가기. */
+function renderPrepareTrendLink(product) {
+  const box = $("editorTrendLink");
+  if (!box) return;
+  const origin = product?.searchOrigin;
+  if (origin?.originTag === "sns" && origin.keyword) {
+    box.hidden = false;
+    box.innerHTML = `<span class="sns-origin-chip">${icon("megaphone")}SNS 인기 출발</span> 최근 7일 SNS 인기 ‘<strong>${esc(origin.keyword)}</strong>’${origin.trendRank ? ` #${origin.trendRank}` : ""} 검색에서 선택한 상품입니다. <button type="button" class="text-button" data-action="sns-back" data-sns-keyword="${esc(origin.keyword)}">이전 SNS 트렌드로 돌아가기</button> <button type="button" class="text-button" data-action="sns-similar" data-sns-keyword="${esc(origin.keyword)}">유사 키워드 SNS 인기 보기</button>`;
+    return;
+  }
+  const token =
+    String(product?.name || "")
+      .trim()
+      .split(/\s+/)
+      .find((part) => part.length >= 2) || "";
+  if (!token) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML = `<button type="button" class="text-button" data-action="sns-similar" data-sns-keyword="${esc(token.slice(0, 20))}">${icon("megaphone")}‘${esc(token.slice(0, 20))}’ SNS 인기 키워드 보기</button>`;
+}
+
+/** 판매 준비에서 SNS 인기 탭으로 돌아간다. filter=true 면 해당 키워드로 목록을 걸러 보여준다. */
+function openSnsTrend(keyword = "", { filter = false } = {}) {
+  if (state.view !== "sns") setView("sns");
+  state.sns.query = filter ? String(keyword || "").trim().slice(0, 40) : "";
+  state.sns.category = "all";
+  if ($("snsInput")) $("snsInput").value = state.sns.query;
+  renderSns();
+  if (!state.sns.loaded && !state.sns.loading) loadSns();
+  window.scrollTo({ top: 0, behavior: "auto" });
+}
+
 /* ── 등록 대기열(Register Queue) ────────────────────────────────────────
  * 소싱처에서 고른 상품을 POST /api/register-queue 로 담고,
  * 상태 전환은 PATCH /api/register-queue/:id, 삭제는 DELETE 로 처리한다.
@@ -1445,6 +1838,7 @@ function renderQueueBadge() {
 function queueQueryParams() {
   const params = new URLSearchParams({ limit: "100", sort: "trending" });
   if (state.queue.filter === "trending") params.set("origin", "trending");
+  else if (state.queue.filter === "sns") params.set("origin", "sns");
   else if (state.queue.filter === "hold") params.set("status", "hold,rejected");
   else if (state.queue.filter !== "all") params.set("status", state.queue.filter);
   return params;
@@ -1507,6 +1901,8 @@ function queueApprovalText(item) {
   ];
   if (item.originTag === "trending")
     lines.push("- 급등: " + (item.trendScope || "급등 상품") + (item.trendRank ? " #" + item.trendRank : ""));
+  if (item.originTag === "sns")
+    lines.push("- SNS 인기: " + (item.trendScope || "최근 7일 SNS 인기") + (item.trendRank ? " #" + item.trendRank : ""));
   if (item.warnings?.length) lines.push("- 확인 필요: " + item.warnings.join(", "));
   lines.push("- 원문: " + item.sourceUrl);
   lines.push("이 상품을 승인 카드로 상정해줘. 승인 전에는 WING에 등록하지 마.");
@@ -1521,7 +1917,9 @@ function renderQueueCard(item) {
   const trend =
     item.originTag === "trending"
       ? `<span class="queue-badge trend">${icon("flame")}급등${item.trendRank ? ` #${item.trendRank}` : ""}</span>${item.trendScope ? `<span class="queue-badge trend-scope">${esc(item.trendScope)}</span>` : ""}`
-      : "";
+      : item.originTag === "sns"
+        ? `<span class="queue-badge sns">${icon("megaphone")}SNS${item.trendRank ? ` #${item.trendRank}` : ""}</span>${item.trendScope ? `<span class="queue-badge trend-scope">${esc(item.trendScope)}</span>` : ""}`
+        : "";
   const warnings = (item.warnings || [])
     .map((warning) => `<span class="queue-badge warn">⚠ ${esc(warning)}</span>`)
     .join("");
@@ -1598,7 +1996,11 @@ function renderRegisterQueue() {
   $("queueStatus").textContent = queue.loading
     ? "등록 대기열을 불러오는 중입니다…"
     : `${queue.items.length}건 표시 · 전체 ${counts.total ?? 0}건` +
-      (queue.filter === "trending" ? " · 🔥 급등 상품만" : "");
+      (queue.filter === "trending"
+        ? " · 🔥 급등 상품만"
+        : queue.filter === "sns"
+          ? " · 📣 SNS 인기 상품만"
+          : "");
   const list = $("queueList");
   if (queue.loading && !queue.items.length) {
     list.innerHTML =
@@ -1622,6 +2024,15 @@ function buildQueuePayload(product, overrides = {}) {
     overrides.originTag === "trending" ||
     Boolean(product.rank && product.rankScope) ||
     state.view === "trending";
+  const fromSns =
+    !fromTrending &&
+    (overrides.originTag === "sns" || product.searchOrigin?.originTag === "sns")
+      ? product.searchOrigin || {
+          originTag: "sns",
+          trendScope: overrides.trendScope || null,
+          trendRank: overrides.trendRank ?? null,
+        }
+      : null;
   const itemNo = product.sku || String(product.id || "").replace(/^live-[a-z]+-/, "");
   const wholesalePrice = overrides.wholesalePrice ?? product.wholesalePrice;
   const shippingFee =
@@ -1644,9 +2055,17 @@ function buildQueuePayload(product, overrides = {}) {
     sourceUrl: safeExternalUrl(product.url) || overrides.sourceUrl || "",
     category: overrides.category || categoryName(product.categoryId) || "",
     optionsSummary: overrides.optionsSummary || "",
-    originTag: fromTrending ? "trending" : overrides.originTag || "search",
-    trendScope: fromTrending ? product.rankScope || overrides.trendScope || null : null,
-    trendRank: fromTrending ? product.rank ?? null : null,
+    originTag: fromTrending ? "trending" : fromSns ? "sns" : overrides.originTag || "search",
+    trendScope: fromTrending
+      ? product.rankScope || overrides.trendScope || null
+      : fromSns
+        ? overrides.trendScope || fromSns.trendScope || null
+        : null,
+    trendRank: fromTrending
+      ? product.rank ?? null
+      : fromSns
+        ? overrides.trendRank ?? fromSns.trendRank ?? null
+        : null,
     marketPrice: overrides.marketPrice !== undefined ? overrides.marketPrice : marketPriceOf(product),
     isLoss: risk?.isLoss === true,
     blockRegistration: risk?.isLoss === true,
@@ -1690,6 +2109,7 @@ async function submitEnqueue(payload, busyId = "") {
     counts.total = (counts.total ?? 0) + 1;
     if (Object.hasOwn(counts, item.status)) counts[item.status] = (counts[item.status] ?? 0) + 1;
     if (item.originTag === "trending") counts.trending = (counts.trending ?? 0) + 1;
+    if (item.originTag === "sns") counts.sns = (counts.sns ?? 0) + 1;
     if (["queued", "hold", "approved"].includes(item.status))
       counts.pending = (counts.pending ?? 0) + 1;
     renderQueueBadge();
@@ -2105,6 +2525,7 @@ async function loadIdea() {
 
 function applySearch() {
   state.query = $("searchInput").value.trim().slice(0, 100);
+  state.snsOrigin = null;
   state.page = 1;
   state.idea = null;
   renderSources();
@@ -2285,6 +2706,7 @@ function renderPreparation() {
   $("editorSource").innerHTML =
     `${esc(getSource(product).name)} · ${kindLabel(product)} · 최소 ${product.minOrder === null ? "수량 확인 필요" : product.minOrder + "개"} ${link ? ` · <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${product.dataKind === "demo" ? "유사 상품 찾기" : "공급사 확인"} ${icon("arrow-up-right")}</a>` : ""}`;
   $("editorDemoNotice").hidden = product.dataKind !== "demo";
+  renderPrepareTrendLink(product);
   for (const [id, key] of [
     ["editName", "name"],
     ["editPrice", "price"],
@@ -2743,9 +3165,14 @@ function exportSelection() {
 // One delegated handler keeps generated cards free of inline JavaScript.
 document.addEventListener("click", (event) => {
   const target = event.target.closest(
-    "[data-action], [data-view], [data-query], [data-close], [data-page], [data-category], [data-keyword], [data-filter-clear], [data-trend-source], [data-queue-filter]",
+    "[data-action], [data-view], [data-query], [data-close], [data-page], [data-category], [data-keyword], [data-filter-clear], [data-trend-source], [data-queue-filter], [data-sns-category]",
   );
   if (!target || target.disabled) return;
+  if (target.dataset.snsCategory) {
+    state.sns.category = target.dataset.snsCategory;
+    renderSns();
+    return;
+  }
   if (target.dataset.view) {
     setView(target.dataset.view);
     return;
@@ -2857,6 +3284,33 @@ document.addEventListener("click", (event) => {
       break;
     case "trend-queue":
       loadTrendQueue();
+      break;
+    case "sns-refresh":
+      loadSns(true);
+      break;
+    case "sns-search":
+      snsSearchFor(target.dataset.snsKeyword, { rank: target.dataset.snsRank });
+      break;
+    case "sns-match":
+      loadSnsMatch(target.dataset.snsKeyword);
+      break;
+    case "sns-source-search":
+      snsSearchFor(target.dataset.snsKeyword, { source: target.dataset.snsSource });
+      break;
+    case "sns-direct-search":
+      snsDirectSearch();
+      break;
+    case "sns-reset":
+      state.sns.query = "";
+      state.sns.category = "all";
+      if ($("snsInput")) $("snsInput").value = "";
+      renderSns();
+      break;
+    case "sns-back":
+      openSnsTrend("", { filter: false });
+      break;
+    case "sns-similar":
+      openSnsTrend(target.dataset.snsKeyword, { filter: true });
       break;
     case "enqueue":
       enqueueProduct(id);
@@ -3060,6 +3514,15 @@ $("trendForm").addEventListener("submit", (event) => {
   state.trending.query = $("trendInput").value.trim().slice(0, 40);
   state.trending.queueOpen = false;
   loadTrending();
+});
+$("snsForm")?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  state.sns.query = ($("snsInput").value || "").trim().slice(0, 40);
+  renderSns();
+});
+$("snsInput")?.addEventListener("input", () => {
+  state.sns.query = ($("snsInput").value || "").trim().slice(0, 40);
+  if (state.view === "sns") renderSns();
 });
 for (const [id, key] of [
   ["trendStock", "stock"],

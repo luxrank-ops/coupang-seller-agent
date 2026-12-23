@@ -56,6 +56,11 @@
         <button class="nav-item" data-view="trending">
           <span data-icon="flame"></span>급등 상품<span class="nav-new">HOT</span>
         </button>
+        <button class="nav-item" data-view="sns">
+          <span data-icon="megaphone"></span>SNS 인기<span class="nav-new"
+            >7일</span
+          >
+        </button>
         <button class="nav-item" data-view="registerqueue">
           <span data-icon="bag"></span>등록 큐<span
             class="nav-count"
@@ -350,6 +355,12 @@
                   </button>
                 </div>
               </div>
+              <div
+                id="snsOriginBanner"
+                class="sns-origin-banner"
+                role="status"
+                hidden
+              ></div>
               <div id="dataNotice" class="data-notice">
                 <span data-icon="info"></span>
                 <p>
@@ -808,6 +819,85 @@
           </p>
         </section>
 
+        <section id="snsView" hidden aria-labelledby="snsHeading">
+          <section class="hero trending-hero sns-hero">
+            <div class="hero-copy">
+              <div class="eyebrow">
+                <span class="eyebrow-line"></span>SNS · SEARCH TREND · 7 DAYS
+              </div>
+              <h1 id="snsHeading">
+                최근 7일 SNS·검색 인기 키워드<span class="accent-dot">.</span>
+              </h1>
+              <p>
+                네이버 쇼핑인사이트 인기 검색어와 Google 트렌드 KR 급상승 검색어에서<br
+                  class="mobile-break"
+                />
+                판매 가능한 상품 키워드만 추려 4대 소싱처 검색까지 바로 이어드립니다.
+              </p>
+              <div class="hero-meta" id="snsMeta">
+                <span
+                  ><span data-icon="megaphone"></span>최근 7일 · 실시간 수집</span
+                >
+              </div>
+            </div>
+            <div class="trending-hero-actions">
+              <button class="button button-primary" data-action="sns-refresh">
+                <span data-icon="refresh"></span>새로 고침
+              </button>
+            </div>
+          </section>
+
+          <section class="trending-controls" aria-label="SNS 인기 키워드 검색">
+            <form id="snsForm" class="search-form" role="search">
+              <span data-icon="search" class="search-leading"></span
+              ><label class="sr-only" for="snsInput">SNS 인기 키워드 검색</label
+              ><input
+                id="snsInput"
+                type="search"
+                maxlength="40"
+                placeholder="인기 키워드 찾기 (예: 가습기 · 핫팩)"
+                autocomplete="off"
+              /><button type="submit" class="button button-primary">
+                <span data-icon="search"></span>키워드 찾기
+              </button>
+            </form>
+            <button
+              type="button"
+              class="button button-secondary sns-direct-button"
+              data-action="sns-direct-search"
+            >
+              <span data-icon="store"></span>4대 소싱처에서 바로 검색
+            </button>
+            <div
+              id="snsCategories"
+              class="trend-chips"
+              role="group"
+              aria-label="SNS 인기 카테고리"
+            ></div>
+          </section>
+
+          <div
+            id="snsError"
+            class="alert alert-error"
+            role="alert"
+            hidden
+          ></div>
+          <p id="snsStatus" class="trending-status" aria-live="polite"></p>
+          <div
+            id="snsSourceStatus"
+            class="sns-source-status"
+            aria-label="수집 소스 상태"
+          ></div>
+          <div id="snsNotes" class="trend-notes"></div>
+          <div id="snsGrid" class="sns-grid"></div>
+          <p class="estimate-disclaimer">
+            <span data-icon="info"></span>순위는 실제 공개 검색
+            클릭·급상승 데이터와 도매 인기 상품 교차 확인 결과이며 판매량 예측이
+            아닙니다. 공급가·배송비·재고·법정 인증은 등록 전에 공급사에서 최종
+            확인하세요.
+          </p>
+        </section>
+
         <section id="registerQueueView" hidden aria-labelledby="registerQueueHeading">
           <section class="hero queue-hero">
             <div class="hero-copy">
@@ -836,6 +926,9 @@
             <div class="trending-hero-actions">
               <button class="button button-secondary" data-action="queue-refresh">
                 <span data-icon="refresh"></span>새로 고침
+              </button>
+              <button class="button button-secondary" data-view="sns">
+                <span data-icon="megaphone"></span>SNS 인기 보기
               </button>
               <button class="button button-primary" data-view="trending">
                 <span data-icon="flame"></span>급등 상품에서 담기
@@ -984,6 +1077,7 @@
                   <div>
                     <h2>공급 정보 & 마진 계산</h2>
                     <p id="editorSource"></p>
+                    <p id="editorTrendLink" class="editor-trend-link" hidden></p>
                   </div>
                   <span class="autosave-label" id="draftStatus"
                     >이 브라우저에 자동 저장</span

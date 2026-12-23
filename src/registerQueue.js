@@ -22,7 +22,7 @@ export const QUEUE_STATUSES = [
   "rejected",
   "cancelled",
 ];
-export const QUEUE_ORIGIN_TAGS = ["trending", "search", "url", "manual"];
+export const QUEUE_ORIGIN_TAGS = ["trending", "sns", "search", "url", "manual"];
 /** 같은 source+itemNo가 이 상태에 있으면 중복으로 막는다. */
 export const ACTIVE_STATUSES = ["queued", "approved", "registered", "hold"];
 /** 삭제를 허용하는 상태. */
@@ -318,12 +318,14 @@ function countsOf(items) {
     rejected: 0,
     cancelled: 0,
     trending: 0,
+    sns: 0,
     pending: 0,
     total: items.length,
   };
   for (const item of items) {
     if (Object.hasOwn(counts, item.status)) counts[item.status] += 1;
     if (item.originTag === "trending") counts.trending += 1;
+    if (item.originTag === "sns") counts.sns += 1;
     if (["queued", "hold", "approved"].includes(item.status)) counts.pending += 1;
   }
   return counts;
@@ -333,11 +335,13 @@ function sortItems(items, sort) {
   const byNewest = (a, b) => String(b.createdAt).localeCompare(String(a.createdAt));
   if (sort === "newest") return items.sort(byNewest);
   if (sort === "oldest") return items.sort((a, b) => -byNewest(a, b));
-  // 기본(급등 우선): 급등 상품을 먼저, 그 안에서 최신순.
+  // 기본(급등 우선): 급등 상품 → SNS 인기 출발 상품 → 그 안에서 최신순.
+  const originWeight = (item) =>
+    item.originTag === "trending" ? 2 : item.originTag === "sns" ? 1 : 0;
   return items.sort((a, b) => {
-    const trendA = a.originTag === "trending" ? 1 : 0;
-    const trendB = b.originTag === "trending" ? 1 : 0;
-    if (trendA !== trendB) return trendB - trendA;
+    const weightA = originWeight(a);
+    const weightB = originWeight(b);
+    if (weightA !== weightB) return weightB - weightA;
     return byNewest(a, b);
   });
 }
