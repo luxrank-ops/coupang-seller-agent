@@ -62,7 +62,9 @@ const state = {
     ? location.hash.slice(1)
     : "discover",
   mode: saved.mode,
-  source: urlParams.get("source") === "ownerclan" ? "ownerclan" : "domeggook",
+  source: ["ownerclan", "domemae"].includes(urlParams.get("source"))
+    ? urlParams.get("source")
+    : "domeggook",
   query: (urlParams.get("q") || "").slice(0, 100),
   category: CATEGORIES.some(
     (category) => category.id === urlParams.get("category"),
@@ -93,7 +95,7 @@ const state = {
   liveCursor: null,
   liveTotal: null,
   liveLoading: false,
-  integrations: { domeggook: false, ownerclan: false, seo: false, wing: false },
+  integrations: { domeggook: false, domemae: false, ownerclan: false, seo: false, wing: false },
   wing: {},
   keywords: KEYWORDS,
   idea: null,
@@ -372,7 +374,7 @@ function renderNotice() {
       "</button>";
   } else {
     notice.classList.add("live");
-    const name = state.source === "ownerclan" ? "오너클랜" : "도매꾹";
+    const name = sourceLabel();
     notice.innerHTML =
       icon("info") +
       `<p><strong>${name} 실시간 조회</strong> 결과입니다. 공급가·최소주문·배송비는 API 응답값이며, 옵션별 조건과 재고는 상품 상세에서 확인하세요.</p><button data-action="sources-open">다른 도매몰 바로가기 ` +
@@ -493,8 +495,7 @@ function renderCatalog() {
   renderCategories(base, active);
   renderNotice();
   renderActiveFilters(active);
-  const sourceName =
-    state.source === "ownerclan" ? "오너클랜" : "도매꾹";
+  const sourceName = sourceLabel();
   $("resultsHeading").textContent =
     state.view === "favorites"
       ? "나의 관심 상품"
@@ -780,7 +781,10 @@ function showProduct(id, open = true) {
   $("productDialogContent").innerHTML =
     `<div class="product-detail-top"><span>${categoryName(product.categoryId)} · ${kindLabel(product)} 상품</span><button class="icon-button" data-close="productDialog" aria-label="상품 상세 닫기">${icon("x")}</button></div><div class="product-detail-body"><div class="detail-art">${productVisual(product)}</div><div class="detail-data"><div class="product-source"><span class="source-mini-dot"></span>${esc(source.name)}${product.dataKind === "demo" ? " · 소싱처 예시" : ""}</div><h2 id="productDialogTitle">${esc(product.name)}</h2><div class="detail-price">${money(product.wholesalePrice)} <small>${product.dataKind === "demo" ? "예시 공급가" : "공급가"}</small></div><dl class="detail-terms"><dt>공급사 배송비</dt><dd>${money(product.shippingFee)}</dd><dt>최소 주문 수량</dt><dd>${product.minOrder === null ? "확인 필요" : product.minOrder.toLocaleString("ko-KR") + "개"}</dd><dt>판매 방식</dt><dd>${FULFILLMENTS[product.fulfillment] || "확인 필요"}</dd><dt>상품코드</dt><dd>${esc(product.sku || "미입력")}</dd><dt>재고·판매 권한</dt><dd>공급사 확인 필요</dd></dl><p class="detail-description">${esc(product.description || "상품의 구성과 거래 조건은 공급사에서 확인하세요.")}</p></div></div><div class="market-box"><div class="market-box-head"><strong>쿠팡 동급 최저가 대비 역마진 자동 판정</strong><span>최저가 − 100원 기준</span></div><div class="market-box-form"><input id="detailMarketPrice" type="number" min="1" max="100000000" step="1" inputmode="numeric" value="${marketPriceOf(product) ?? ""}" placeholder="쿠팡 최저가(배송비 포함)" aria-label="쿠팡 동급 최저가" /><button class="button button-secondary button-small" data-action="market-save" data-id="${esc(id)}">최저가 저장</button></div>${marketSearchHint(product.name)}<div id="detailMarginGuard">${marginSummary(product) || '<p class="margin-guard hint">쿠팡에서 동일 상품 최저가를 확인해 입력하면, 최저가 − 100원에서도 남는 금액을 자동 계산해 역마진 상품을 차단합니다.</p>'}</div></div><div id="detailLive" class="detail-live"></div><div class="detail-bottom"><div class="detail-estimate"><span>${estimate ? "권장 판매가 " + money(estimate.salePrice) : "공급가·배송비 확인 후 계산 가능"}</span>${estimate ? "<strong>예상 이익 +" + money(estimate.netProfit) + "</strong>" : ""}</div><p class="form-hint">목표마진 30%·수수료 10.8%, 1개 판매 기준 추정. 부가세 정산·광고·반품비 등 제외.</p>${product.dataKind === "demo" ? '<div class="inline-warning">기능 체험용 예시입니다. 해당 도매몰의 실제 취급 상품·가격·재고가 아닙니다. 아래 링크는 실제 상품 원문이 아닌 유사 상품 키워드 검색입니다.</div>' : '<div class="inline-warning">공급가·배송비·MOQ·재고와 이미지 사용 권한, 법정 인증 등 판매 요건을 최종 확인하세요. API·CSV 정보는 자동 동기화되지 않습니다.</div>'}<div class="detail-footer">${link ? `<a class="button button-secondary" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${product.dataKind === "demo" || !product.url ? "도매몰에서 유사 상품 찾기" : "공급사 상품 원문 보기"} ${icon("arrow-up-right")}</a>` : ""}<button class="button button-secondary" data-action="favorite" data-id="${esc(id)}" aria-pressed="${favorite}">${icon("heart")}${favorite ? "관심 저장됨" : "관심 상품"}</button><button class="button ${selected ? "button-secondary is-selected" : "button-primary"}" data-action="select" data-id="${esc(id)}" aria-pressed="${selected}">${icon(selected ? "check" : "plus")}${selected ? "선택 해제" : "판매 후보로 선택"}</button></div></div>`;
   if (open) openDialog("productDialog");
-  if (product.dataKind === "live" && product.sourceId === "domeggook")
+  if (
+    product.dataKind === "live" &&
+    ["domeggook", "domemae"].includes(product.sourceId)
+  )
     loadDetail(product);
 }
 
@@ -797,6 +801,8 @@ function renderDetail(detail) {
     box.innerHTML = "";
     return;
   }
+  const detailLabel =
+    detail.sourceName || (detail.source === "domemae" ? "도매매" : "도매꾹");
   const rows = [
     detailRow("판매 상태", detail.status),
     detailRow(
@@ -804,7 +810,13 @@ function renderDetail(detail) {
       detail.inventory === null ? null : detail.inventory.toLocaleString("ko-KR") + "개",
     ),
     detailRow(
-      "도매 MOQ",
+      "공급가(API)",
+      detail.price === null || detail.price === undefined
+        ? null
+        : detail.price.toLocaleString("ko-KR") + "원",
+    ),
+    detailRow(
+      `${detailLabel} 최소 주문(MOQ)`,
       detail.moq === null ? null : detail.moq.toLocaleString("ko-KR") + "개",
     ),
     detailRow("배송 방식", detail.delivery?.method),
@@ -822,7 +834,7 @@ function renderDetail(detail) {
         : null,
     ),
     detailRow(
-      "도매꾹 카테고리",
+      `${detailLabel} 카테고리`,
       [detail.category?.name, detail.category?.code]
         .filter(Boolean)
         .join(" · "),
@@ -853,7 +865,9 @@ function renderDetail(detail) {
     )
     .join("");
   box.innerHTML =
-    '<div class="detail-live-heading"><strong>도매꾹 상세정보 API</strong><small>' +
+    '<div class="detail-live-heading"><strong>' +
+    esc(detailLabel) +
+    " 상세정보 API</strong><small>" +
     (detail.capturedAt ? esc(detail.capturedAt.slice(0, 19).replace("T", " ")) + " 조회" : "") +
     "</small></div>" +
     (rows ? `<div class="detail-live-grid">${rows}</div>` : "") +
@@ -871,12 +885,15 @@ function renderDetail(detail) {
 async function loadDetail(product) {
   const box = $("detailLive");
   if (!box) return;
+  const source = product.sourceId === "domemae" ? "domemae" : "domeggook";
+  const label = source === "domemae" ? "도매매" : "도매꾹";
   box.innerHTML =
-    '<div class="detail-live-heading"><span class="spinner"></span>도매꾹 상세정보를 불러오는 중…</div>';
+    `<div class="detail-live-heading"><span class="spinner"></span>${label} 상세정보를 불러오는 중…</div>`;
   try {
-    const no = product.sku || String(product.id).replace("live-domeggook-", "");
+    const no =
+      product.sku || String(product.id).replace(/^live-(?:domeggook|domemae)-/, "");
     const response = await fetch(
-      "/api/item-detail?source=domeggook&no=" + encodeURIComponent(no),
+      `/api/item-detail?source=${source}&no=` + encodeURIComponent(no),
       { signal: AbortSignal.timeout(15000) },
     );
     const data = await response.json();
@@ -947,6 +964,10 @@ function renderIntegrationStatus() {
     );
   add("도매꾹 실시간 조회", state.integrations.domeggook);
   add(
+    "도매매 실시간 조회",
+    state.integrations.domemae ?? state.integrations.domeggook,
+  );
+  add(
     "오너클랜 판매사 API",
     state.integrations.ownerclan,
     state.integrations.ownerclan ? "" : "인증 정보 필요",
@@ -963,14 +984,16 @@ function renderIntegrationStatus() {
   $("apiStatus").innerHTML =
     '<div class="integration-row">' +
     chips.join("") +
-    '</div><p class="integration-help">도매꾹 Open API 4.1/4.6으로 상품 목록·상세를 실제 조회합니다. 연결되지 않은 소싱처는 결과에 섞이지 않습니다.</p>';
+    '</div><p class="integration-help">도매꾹·도매매 Open API 4.1/4.6으로 상품 목록·상세를 실제 조회합니다(도매매는 market=supply, 같은 API 키 사용). 연결되지 않은 소싱처는 결과에 섞이지 않습니다.</p>';
 }
 
 function renderSourceFilter() {
   const select = $("sourceFilter");
   if (state.mode === "live") {
+    const domemaeOk = state.integrations.domemae ?? state.integrations.domeggook;
     select.innerHTML =
       '<option value="domeggook">도매꾹 (실시간 API)</option>' +
+      `<option value="domemae"${domemaeOk ? "" : " disabled"}>도매매${domemaeOk ? " (실시간 API)" : " · 미연결"}</option>` +
       `<option value="ownerclan"${state.integrations.ownerclan ? "" : " disabled"}>오너클랜${state.integrations.ownerclan ? " (실시간 API)" : " · 미연결"}</option>`;
     select.value = state.source;
     select.closest(".filter-group")?.classList.remove("is-hidden");
@@ -992,7 +1015,9 @@ function cancelLive() {
 }
 
 function sourceLabel(source = state.source) {
-  return source === "ownerclan" ? "오너클랜" : "도매꾹";
+  if (source === "ownerclan") return "오너클랜";
+  if (source === "domemae") return "도매매";
+  return "도매꾹";
 }
 
 async function searchLive(append = false) {
@@ -1000,7 +1025,9 @@ async function searchLive(append = false) {
   const available =
     source === "ownerclan"
       ? state.integrations.ownerclan
-      : state.integrations.domeggook;
+      : source === "domemae"
+        ? (state.integrations.domemae ?? state.integrations.domeggook)
+        : state.integrations.domeggook;
   if (!available) {
     state.liveError =
       sourceLabel() + " API가 연결되지 않았습니다. 서버 설정을 확인해주세요.";
@@ -1105,6 +1132,7 @@ function refreshLive() {
 const TREND_SOURCES = [
   { id: "all", name: "전체" },
   { id: "domeggook", name: "도매꾹" },
+  { id: "domemae", name: "도매매" },
   { id: "ownerclan", name: "오너클랜" },
   { id: "onchannel", name: "온채널" },
 ];
@@ -1211,10 +1239,12 @@ function renderTrending() {
   if (meta) {
     const sourceBits = [];
     if (meta.sources?.domeggook?.ok) sourceBits.push("도매꾹 인기상품순 " + meta.topics.length + "개 키워드");
+    if (meta.sources?.domemae?.ok) sourceBits.push("도매매 인기상품순 " + meta.topics.length + "개 키워드");
     if (meta.sources?.ownerclan?.ok) sourceBits.push("오너클랜 100 " + meta.sources.ownerclan.items + "개");
     if (meta.sources?.onchannel?.ok) sourceBits.push("온채널 판매랭킹 " + (meta.sources.onchannel.basisDate || "오늘"));
     const baseline = [
       meta.baselineDays?.domeggook,
+      meta.baselineDays?.domemae,
       meta.baselineDays?.ownerclan,
       meta.baselineDays?.onchannel,
     ].filter(Boolean)[0];
@@ -2451,7 +2481,8 @@ $("dataMode").addEventListener("change", () => {
 });
 $("sourceFilter").addEventListener("change", () => {
   if (state.mode !== "live") return;
-  state.source = $("sourceFilter").value === "ownerclan" ? "ownerclan" : "domeggook";
+  const value = $("sourceFilter").value;
+  state.source = ["ownerclan", "domemae"].includes(value) ? value : "domeggook";
   syncUrl();
   searchLive();
 });

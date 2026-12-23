@@ -8,8 +8,11 @@ import {
 import { generateProductSeo } from "./prompt.js";
 import {
   getDomeggookItem,
+  getDomemaeItem,
   probeDomeggook,
+  probeDomemae,
   searchDomeggook,
+  searchDomemae,
   SourcingError,
 } from "./sourcing.js";
 import { probeOwnerclan, searchOwnerclan, ownerclanConfigured } from "./ownerclan.js";
@@ -81,6 +84,8 @@ async function cachedJson(ctx, url, key, compute, ttl = CACHE_SECONDS) {
 function integrations(env) {
   return {
     domeggook: Boolean(env.DOMEGGOOK_API_KEY),
+    // 도매매는 도매꾹 Open API 키를 market=supply 로 함께 쓴다.
+    domemae: Boolean(env.DOMEGGOOK_API_KEY),
     ownerclan: ownerclanConfigured(env),
     wing: wingConfigured(env),
     seo: Boolean(
@@ -112,7 +117,7 @@ async function searchLive(env, url, ctx) {
       600,
     );
   }
-  if (source !== "domeggook")
+  if (source !== "domeggook" && source !== "domemae")
     throw new SourcingError("지원하지 않는 소싱처입니다.", 400);
   const cacheKey = new URLSearchParams({
     source,
@@ -124,9 +129,12 @@ async function searchLive(env, url, ctx) {
     singleOrder: url.searchParams.get("singleOrder") || "",
     freeShipping: url.searchParams.get("freeShipping") || "",
     category: url.searchParams.get("category") || "",
+    sort: url.searchParams.get("sort") || "",
   }).toString();
   return cachedJson(ctx, url, cacheKey, () =>
-    searchDomeggook(env, url.searchParams),
+    source === "domemae"
+      ? searchDomemae(env, url.searchParams)
+      : searchDomeggook(env, url.searchParams),
   );
 }
 
@@ -172,8 +180,9 @@ export default {
       }
 
       if (url.pathname === "/api/health") {
-        const [domeggook, ownerclan, wing] = await Promise.all([
+        const [domeggook, domemae, ownerclan, wing] = await Promise.all([
           probeDomeggook(env),
+          probeDomemae(env),
           probeOwnerclan(env),
           probeWing(env),
         ]);
@@ -181,6 +190,7 @@ export default {
           ok: true,
           integrations: integrations(env),
           domeggook,
+          domemae,
           ownerclan,
           wing: { ...wing, ...wingNotes(env) },
         });
@@ -204,13 +214,10 @@ export default {
 
       if (url.pathname === "/api/item-detail") {
         const source = url.searchParams.get("source") || "domeggook";
-        if (source !== "domeggook")
-          throw new SourcingError("상세 조회는 현재 도매꾹만 지원합니다.", 400);
-        const detail = await getDomeggookItem(
-          env,
-          url.searchParams.get("no") || "",
-        );
-        return json(detail);
+        const no = url.searchParams.get("no") || "";
+        if (source === "domeggook") return json(await getDomeggookItem(env, no));
+        if (source === "domemae") return json(await getDomemaeItem(env, no));
+        throw new SourcingError("상세 조회는 현재 도매꾹·도매매만 지원합니다.", 400);
       }
 
       if (url.pathname === "/api/idea-products") {

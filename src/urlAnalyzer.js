@@ -56,6 +56,17 @@ export function detectSourceFromUrl(urlString) {
   const host = parsed.hostname.toLowerCase();
   const path = parsed.pathname;
 
+  // 도매매 상품 URL은 domeggook.com 하위 호스트(domeme.domeggook.com/s/{no})를 쓴다.
+  if (host === "domeme.domeggook.com") {
+    const queryNo = parsed.searchParams.get("no");
+    const pathMatch = path.match(/\/(\d{5,12})(?:\/|$)/);
+    const itemNo = queryNo && /^\d{4,12}$/.test(queryNo) ? queryNo : pathMatch?.[1] || "";
+    return {
+      sourceId: "domemae",
+      sourceName: "도매매",
+      sku: itemNo,
+    };
+  }
   if (host === "domeggook.com" || host.endsWith(".domeggook.com")) {
     const queryNo = parsed.searchParams.get("no");
     const pathMatch = path.match(/\/(\d{5,12})(?:\/|$)/);

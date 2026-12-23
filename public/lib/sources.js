@@ -12,7 +12,7 @@ export const SOURCES = [
       "대량 구매·묶음 소싱. 최소 주문 수량과 옵션별 가격을 확인하세요.",
   },
   {
-    id: "domeme",
+    id: "domemae",
     name: "도매매",
     mark: "매",
     tone: "blue",
@@ -131,7 +131,7 @@ export function categoryName(id) {
 }
 
 /** 실시간 검색이 연동된 소싱처 (서버 API 연동 상태는 /api/catalog의 integrations 참고). */
-export const API_SOURCES = ["domeggook", "ownerclan"];
+export const API_SOURCES = ["domeggook", "domemae", "ownerclan"];
 
 export const DEFAULT_QUERY = "수납";
 

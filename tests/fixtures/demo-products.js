@@ -94,7 +94,7 @@ const groups = {
 
 const supplierIds = [
   "domeggook",
-  "domeme",
+  "domemae",
   "ownerclan",
   "onchannel",
   "dometopia",
@@ -112,10 +112,10 @@ const groupedProducts = Object.entries(groups).map(
         wholesalePrice,
         art,
         shippingFee: (index + groupIndex) % 5 === 0 ? 0 : 3000,
-        minOrder: ["domeme", "ownerclan", "onchannel"].includes(sourceId)
+        minOrder: ["domemae", "ownerclan", "onchannel"].includes(sourceId)
           ? 1
           : moqs[index],
-        fulfillment: ["domeme", "ownerclan", "onchannel"].includes(sourceId)
+        fulfillment: ["domemae", "ownerclan", "onchannel"].includes(sourceId)
           ? "consignment"
           : "wholesale",
         tags: keywords.split(" "),

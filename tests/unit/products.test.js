@@ -74,8 +74,8 @@ test("combines category, source, price, MOQ and shipping filters", () => {
     ),
   );
   assert.ok(
-    filterProducts(DEMO_PRODUCTS, { source: "domeme" }).every(
-      (product) => product.sourceId === "domeme",
+    filterProducts(DEMO_PRODUCTS, { source: "domemae" }).every(
+      (product) => product.sourceId === "domemae",
     ),
   );
   assert.equal(filterProducts([imported()], { freeShipping: true }).length, 0);

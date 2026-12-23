@@ -170,7 +170,7 @@
                   채널</span
                 ><span class="meta-dot">·</span
                 ><span
-                  ><span data-icon="box"></span>도매꾹·오너클랜
+                  ><span data-icon="box"></span>도매꾹·도매매·오너클랜
                   <strong>실시간 연동</strong></span
                 >
               </div>
@@ -324,7 +324,7 @@
                     <span data-icon="sliders"></span>필터</button
                   ><label class="sr-only" for="dataMode">상품 데이터 종류</label
                   ><select id="dataMode">
-                    <option value="live">도매꾹 실시간 조회</option>
+                    <option value="live">도매꾹·도매매 실시간 조회</option>
                     <option value="imported">내가 가져온 상품</option></select
                   ><label class="sr-only" for="sortOrder">상품 정렬</label
                   ><select id="sortOrder">
@@ -346,7 +346,7 @@
               <div id="dataNotice" class="data-notice">
                 <span data-icon="info"></span>
                 <p>
-                  <strong>도매꾹 실시간 조회</strong> 결과입니다. 공급가·최소주문·배송비는
+                  <strong>도매꾹·도매매 실시간 조회</strong> 결과입니다. 공급가·최소주문·배송비는
                   API 응답값이며, 옵션별 조건과 재고는 상품 상세에서 확인하세요.
                 </p>
                 <button data-action="sources-open">
@@ -388,7 +388,7 @@
               URL 하나로 분석부터 쿠팡 등록까지<span class="accent-dot">.</span>
             </h1>
             <p class="onestop-subtitle">
-              도매꾹·오너클랜·온채널 또는 일반 상품 URL을 넣으면 상품 정보 추출,
+              도매꾹·도매매·오너클랜·온채널 또는 일반 상품 URL을 넣으면 상품 정보 추출,
               카테고리별 실제 수수료 추천, 세금·광고비 반영 순이익 시뮬레이션,
               상세페이지 HTML 조립, 쿠팡 WING 등록·엑셀 내보내기까지 한 번에 처리합니다.
             </p>
@@ -724,14 +724,14 @@
                 >
               </h1>
               <p>
-                도매꾹 인기상품순·오너클랜 100·온채널 판매랭킹을 한 번에 모아<br
+                도매꾹·도매매 인기상품순·오너클랜 100·온채널 판매랭킹을 한 번에 모아<br
                   class="mobile-break"
                 />
                 순위가 오른 상품부터 보여드립니다.
               </p>
               <div class="hero-meta" id="trendingMeta">
                 <span
-                  ><span data-icon="flame"></span>도매꾹·오너클랜·온채널
+                  ><span data-icon="flame"></span>도매꾹·도매매·오너클랜·온채널
                   <strong>공개 순위</strong></span
                 >
               </div>
@@ -1278,8 +1278,10 @@
           맞춰주세요.
         </p>
         <p id="apiStatus">
-          <strong>방법 2. 도매꾹 OpenAPI</strong> — 서버에서 발급받은 API 키를
-          연결하면 실시간 목록 검색을 사용할 수 있습니다.
+          <strong>방법 2. 도매꾹 · 도매매 OpenAPI</strong> — 서버에서 발급받은
+          도매꾹 API 키를 연결하면 도매꾹(market=dome)과
+          도매매(market=supply) 실시간 목록 검색을 함께 사용할 수
+          있습니다.
         </p>
         <code>npx wrangler secret put DOMEGGOOK_API_KEY</code
         ><small
