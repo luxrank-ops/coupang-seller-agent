@@ -541,6 +541,29 @@ async function getDomesinPool(env, fetcher) {
     const value = await memo.pool.pending;
     return { ...value, cached: false };
   }
+  // 아이솔레이트 메모리 캐시가 비어도 같은 콜로의 다른 아이솔레이트가 받아 둔 풀을 재사용한다(업스트림 호출 절감).
+  const edgeCache = typeof caches !== "undefined" && caches.default ? caches.default : null;
+  const edgeKey = new URL("https://coupang-seller-agent.luxrank.workers.dev/_internal/domesin-pool");
+  edgeKey.searchParams.set("v", "1");
+  edgeKey.searchParams.set("member", memberId(env));
+  edgeKey.searchParams.set("day", domesinDay(0));
+  const edgeRequest = edgeCache ? new Request(edgeKey.toString()) : null;
+  if (edgeCache) {
+    try {
+      const hit = await edgeCache.match(edgeRequest);
+      if (hit) {
+        const value = await hit.json();
+        if (Array.isArray(value?.entries)) {
+          memo.pool.key = key;
+          memo.pool.builtAt = Date.parse(value.builtAt) || Date.now();
+          memo.pool.value = value;
+          return { ...value, cached: true };
+        }
+      }
+    } catch {
+      /* 엣지 캐시 읽기 실패는 새로 받아오기로 처리한다. */
+    }
+  }
   memo.pool.key = key;
   const pending = buildDomesinPool(env, fetcher);
   memo.pool.pending = pending;
@@ -548,6 +571,22 @@ async function getDomesinPool(env, fetcher) {
     const value = await pending;
     memo.pool.builtAt = Date.now();
     memo.pool.value = value;
+    if (edgeCache) {
+      try {
+        const ttl = value.partial ? PARTIAL_CACHE_TTL_MS / 1000 : DOMESIN_CACHE_TTL_MS / 1000;
+        await edgeCache.put(
+          edgeRequest,
+          new Response(JSON.stringify(value), {
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": `public, max-age=${ttl}`,
+            },
+          }),
+        );
+      } catch {
+        /* 엣지 캐시 저장 실패는 조회 결과에 영향을 주지 않는다. */
+      }
+    }
     return { ...value, cached: false };
   } catch (error) {
     memo.pool.key = null;
