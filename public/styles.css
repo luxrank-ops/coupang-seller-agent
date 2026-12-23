@@ -856,6 +856,10 @@ svg.icon {
   color: #475569;
   background: #edf1f7;
 }
+.tone-teal {
+  color: #0f6b76;
+  background: #e6f7f8;
+}
 .source-logo.small-word {
   font-size: 11px;
   letter-spacing: -0.6px;

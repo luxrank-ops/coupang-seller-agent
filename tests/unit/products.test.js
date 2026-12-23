@@ -169,7 +169,7 @@ test("rejects invalid quantities, unsafe URLs and negative/invalid prices", () =
 });
 
 test("encodes search terms on fixed wholesale mall origins", () => {
-  assert.equal(SOURCES.length, 7);
+  assert.equal(SOURCES.length, 8);
   for (const source of SOURCES) {
     const link = new URL(sourceSearchUrl(source, "수납 & test/상품"));
     assert.equal(link.protocol, "https:");

@@ -15,6 +15,11 @@ import {
   searchDomemae,
   SourcingError,
 } from "./sourcing.js";
+import {
+  getDomesinItem,
+  probeDomesin,
+  searchDomesin,
+} from "./domesin.js";
 import { probeOwnerclan, searchOwnerclan, ownerclanConfigured } from "./ownerclan.js";
 import { searchIdeaProducts } from "./ideaDiscovery.js";
 import { buildRegistrationQueue, collectTrending } from "./trending.js";
@@ -86,6 +91,8 @@ function integrations(env) {
     domeggook: Boolean(env.DOMEGGOOK_API_KEY),
     // 도매매는 도매꾹 Open API 키를 market=supply 로 함께 쓴다.
     domemae: Boolean(env.DOMEGGOOK_API_KEY),
+    // 도매의신은 판매회원 전용 Open API 키(DOMESIN_API_KEY)를 따로 쓴다.
+    domesin: Boolean(env.DOMESIN_API_KEY),
     ownerclan: ownerclanConfigured(env),
     wing: wingConfigured(env),
     seo: Boolean(
@@ -117,8 +124,30 @@ async function searchLive(env, url, ctx) {
       600,
     );
   }
-  if (source !== "domeggook" && source !== "domemae")
+  if (source !== "domeggook" && source !== "domemae" && source !== "domesin")
     throw new SourcingError("지원하지 않는 소싱처입니다.", 400);
+  if (source === "domesin") {
+    // 도매의신은 API에 키워드 검색이 없어 캐시된 상품 풀(약 12분)을 걸러 돌려준다.
+    // 응답 캐시도 5분 두어 같은 검색어를 반복 호출해도 상류 요청이 늘지 않게 한다.
+    const domesinKey = new URLSearchParams({
+      source,
+      q: keyword,
+      page: url.searchParams.get("page") || "1",
+      pageSize: url.searchParams.get("pageSize") || "40",
+      minPrice: url.searchParams.get("minPrice") || "",
+      maxPrice: url.searchParams.get("maxPrice") || "",
+      singleOrder: url.searchParams.get("singleOrder") || "",
+      freeShipping: url.searchParams.get("freeShipping") || "",
+      sort: url.searchParams.get("sort") || "",
+    }).toString();
+    return cachedJson(
+      ctx,
+      url,
+      "domesin:" + domesinKey,
+      () => searchDomesin(env, url.searchParams),
+      300,
+    );
+  }
   const cacheKey = new URLSearchParams({
     source,
     q: keyword,
@@ -180,9 +209,10 @@ export default {
       }
 
       if (url.pathname === "/api/health") {
-        const [domeggook, domemae, ownerclan, wing] = await Promise.all([
+        const [domeggook, domemae, domesin, ownerclan, wing] = await Promise.all([
           probeDomeggook(env),
           probeDomemae(env),
+          probeDomesin(env),
           probeOwnerclan(env),
           probeWing(env),
         ]);
@@ -191,6 +221,7 @@ export default {
           integrations: integrations(env),
           domeggook,
           domemae,
+          domesin,
           ownerclan,
           wing: { ...wing, ...wingNotes(env) },
         });
@@ -217,7 +248,8 @@ export default {
         const no = url.searchParams.get("no") || "";
         if (source === "domeggook") return json(await getDomeggookItem(env, no));
         if (source === "domemae") return json(await getDomemaeItem(env, no));
-        throw new SourcingError("상세 조회는 현재 도매꾹·도매매만 지원합니다.", 400);
+        if (source === "domesin") return json(await getDomesinItem(env, no));
+        throw new SourcingError("상세 조회는 현재 도매꾹·도매매·도매의신만 지원합니다.", 400);
       }
 
       if (url.pathname === "/api/idea-products") {

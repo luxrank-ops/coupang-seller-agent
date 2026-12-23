@@ -7,6 +7,7 @@ import { recommendCoupangCategory } from "../public/lib/categories.js";
 import { buildDetailHtml } from "../public/lib/detailBuilder.js";
 import { generateProductSeo } from "./prompt.js";
 import { getDomeggookItem, SourcingError } from "./sourcing.js";
+import { getDomesinItem, isValidIcode } from "./domesin.js";
 import { BLOCK_WORDS, REVIEW_WORDS } from "./trending.js";
 
 const FETCH_TIMEOUT_MS = 10000;
@@ -75,6 +76,15 @@ export function detectSourceFromUrl(urlString) {
       sourceId: "domeggook",
       sourceName: "도매꾹",
       sku: itemNo,
+    };
+  }
+  // 도매의신 상품 URL: https://www.domesin.com/shop.html?p=view.html&icode=TS15123796
+  if (host === "domesin.com" || host.endsWith(".domesin.com")) {
+    const icode = (parsed.searchParams.get("icode") || "").trim();
+    return {
+      sourceId: "domesin",
+      sourceName: "도매의신",
+      sku: isValidIcode(icode) ? icode : "",
     };
   }
   if (host === "ownerclan.com" || host.endsWith(".ownerclan.com")) {
@@ -352,6 +362,36 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
     } catch (err) {
       fetchWarning =
         "도매꾹 상세 API 조회에 실패해 웹페이지 메타 정보로 대체했습니다.";
+    }
+  }
+
+  // 1-2) 도매의신 판매회원 API 키가 있으면 공식 상세 API(item_info.php)로 실제 값을 읽는다.
+  if (
+    detected.sourceId === "domesin" &&
+    detected.sku &&
+    env.DOMESIN_API_KEY
+  ) {
+    try {
+      const detail = await getDomesinItem(env, detected.sku, fetcher);
+      extracted = {
+        ...extracted,
+        name: detail.title || extracted.name,
+        description: "",
+        imageUrl: detail.image || "",
+        wholesalePrice: detail.price ?? null,
+        shippingFee: detail.delivery?.fee ?? null,
+        // 도매의신은 MOQ를 제공하지 않는다 → 미확인(null)
+        minOrder: detail.moq ?? null,
+        category: detail.category?.name || "",
+        sku: detail.no || detected.sku,
+        stock: detail.inventory ?? null,
+        inStock: detail.statusCode === "0" ? true : detail.statusCode ? false : null,
+        options: [],
+      };
+      extractionMethod = "domesin_api";
+    } catch (err) {
+      fetchWarning =
+        "도매의신 상세 API 조회에 실패해 웹페이지 메타 정보로 대체했습니다.";
     }
   }
 

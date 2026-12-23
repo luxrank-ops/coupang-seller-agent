@@ -520,6 +520,7 @@ function runMetrics(trending, queue) {
     sources: {
       domeggook: trending.sources?.domeggook?.ok || false,
       domemae: trending.sources?.domemae?.ok || false,
+      domesin: trending.sources?.domesin?.ok || false,
       ownerclan: trending.sources?.ownerclan?.ok || false,
       onchannel: trending.sources?.onchannel?.ok || false,
     },

@@ -18,9 +18,12 @@ WING_OUTBOUND_CODE = "25700124"
 WING_RETURN_CODE = "1002747339"
 WING_RETURN_CHARGE = "10000"
 WING_REGISTERED_IP = "54.186.5.104"
+# 도매의신 판매회원 아이디(비밀값 아님). API 키는 Worker secret DOMESIN_API_KEY로만 넣는다.
+DOMESIN_MEMBER_ID = "hakdory75"
 
 # Optional server-side credentials (never put them in this file):
 # npx wrangler secret put DOMEGGOOK_API_KEY
+# npx wrangler secret put DOMESIN_API_KEY
 # npx wrangler secret put OWNERCLAN_USERNAME
 # npx wrangler secret put OWNERCLAN_PASSWORD
 # npx wrangler secret put WING_ACCESS_KEY

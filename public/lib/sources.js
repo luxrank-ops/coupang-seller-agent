@@ -24,6 +24,19 @@ export const SOURCES = [
     description: "배송대행 상품 탐색. 공급사별 위탁 판매 조건을 확인하세요.",
   },
   {
+    id: "domesin",
+    name: "도매의신",
+    mark: "신",
+    tone: "teal",
+    type: "배송대행 도매",
+    country: "국내",
+    home: "https://www.domesin.com/",
+    search:
+      "https://www.domesin.com/shop.html?p=search4_itemdetail.html&qtype=total&q=",
+    description:
+      "B2B 배송대행 도매. 회원 등급별 공급가와 배송구분(기본·무료·착불·수량별)을 확인하세요.",
+  },
+  {
     id: "ownerclan",
     name: "오너클랜",
     mark: "O",
@@ -131,7 +144,7 @@ export function categoryName(id) {
 }
 
 /** 실시간 검색이 연동된 소싱처 (서버 API 연동 상태는 /api/catalog의 integrations 참고). */
-export const API_SOURCES = ["domeggook", "domemae", "ownerclan"];
+export const API_SOURCES = ["domeggook", "domemae", "domesin", "ownerclan"];
 
 export const DEFAULT_QUERY = "수납";
 

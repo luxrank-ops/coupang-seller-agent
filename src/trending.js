@@ -1,4 +1,5 @@
 import { searchDomeggook, searchDomemae, SourcingError } from "./sourcing.js";
+import { getDomesinTrending } from "./domesin.js";
 import { calculateSafePrice } from "./margin.js";
 import { assessResaleMargin, normalizeMarketPrices } from "../public/lib/margin.js";
 
@@ -10,6 +11,9 @@ import { assessResaleMargin, normalizeMarketPrices } from "../public/lib/margin.
  *   응답에서 품절·판매중지 상품은 제외된다(문서 명시).
  * - 도매매 Open API 4.1(market=supply): 같은 인기상품순(so=ha)을 도매매 판매 조건으로 읽는다.
  *   도매꾹과 상품번호가 겹쳐 ‘전체’ 보기에는 섞지 않고, 소싱처를 ‘도매매’로 선택했을 때만 조회한다.
+ * - 도매의신 Open API v13: item_last_month_hit.php(월간인기상품) 반환 순서를 인기순위로 쓴다.
+ *   실측 응답에 rank·hit_count가 없어 순서를 순위로 삼으며, 소싱처를 ‘도매의신’으로 선택했을 때만 조회한다.
+ *   월간 순위라 일 단위 급등 성격과 다르고 상류 호출을 늘리지 않기 위해 ‘전체’에는 섞지 않는다.
  * - 오너클랜 공개 홈: "오너클랜 100" 순위(1~100위, 공급가 공개)와 인기 키워드 목록.
  * - 온채널 공개 상품센터: 사이트 판매랭킹순 TOP10(기준일 표시)과 베스트순(orderby=best) 목록.
  *   온채널은 비회원에게 가격을 공개하지 않아(회원전용공개) 가격은 null로 둔다.
@@ -419,7 +423,7 @@ export async function collectTrending(env = {}, params, options = {}) {
   const cache = typeof caches !== "undefined" ? caches.default : null;
 
   const requested = String(params.get("source") || "all");
-  const source = ["all", "domeggook", "domemae", "ownerclan", "onchannel"].includes(requested)
+  const source = ["all", "domeggook", "domemae", "domesin", "ownerclan", "onchannel"].includes(requested)
     ? requested
     : "all";
   const q = cleanText(params.get("q") || "").slice(0, 40);
@@ -441,9 +445,12 @@ export async function collectTrending(env = {}, params, options = {}) {
   // 도매매는 도매꾹과 상품번호가 겹쳐 ‘전체’에서 중복되므로 선택했을 때만 조회한다.
   const wantDomemae =
     source === "domemae" && Boolean(env.DOMEGGOOK_API_KEY);
+  // 도매의신 월간인기는 일 단위 급등과 성격이 다르고, 전체 보기마다 부르면 상류 호출이 늘어 선택 시에만 조회한다.
+  const wantDomesin =
+    source === "domesin" && Boolean(env.DOMESIN_API_KEY);
 
   const onchannelKeyword = q || "수납";
-  const [ownerclanPage, onchannelPage] = await Promise.all([
+  const [ownerclanPage, onchannelPage, domesinTrending] = await Promise.all([
     wantOwnerclan ? fetchHtml(OWNERCLAN_HOME, fetcher) : Promise.resolve(null),
     wantOnchannel
       ? fetchHtml(
@@ -453,6 +460,13 @@ export async function collectTrending(env = {}, params, options = {}) {
             "&orderby=best",
           fetcher,
         )
+      : Promise.resolve(null),
+    wantDomesin
+      ? getDomesinTrending(env, { limit: 100, q }, fetcher).catch((error) => ({
+          ok: false,
+          error: String(error?.message || error).slice(0, 120),
+          items: [],
+        }))
       : Promise.resolve(null),
   ]);
 
@@ -525,7 +539,7 @@ export async function collectTrending(env = {}, params, options = {}) {
     : [];
 
   const products = [];
-  const baselineDays = { domeggook: null, domemae: null, ownerclan: null, onchannel: null };
+  const baselineDays = { domeggook: null, domemae: null, domesin: null, ownerclan: null, onchannel: null };
 
   // 오너클랜 100
   if (ownerclanRanked.length) {
@@ -777,6 +791,51 @@ export async function collectTrending(env = {}, params, options = {}) {
     });
   }
 
+  // 도매의신 월간인기 — 소싱처를 ‘도매의신’으로 선택했을 때만 조회
+  if (wantDomesin && domesinTrending?.ok && domesinTrending.items?.length) {
+    const ranks = new Map(
+      domesinTrending.items.map((product) => [product.sku, product.rank]),
+    );
+    const baseline = await resolveBaseline(cache, origin, "domesin:monthly", ranks, ctx);
+    baselineDays.domesin = baseline?.day || null;
+    domesinTrending.items.forEach((product) => {
+      const rank = product.rank;
+      const prevRank = baseline ? rankOf(baseline.ranks, product.sku) : null;
+      const rankDelta = baseline && prevRank ? prevRank - rank : null;
+      const isNew = Boolean(baseline && !prevRank);
+      products.push(
+        withTrend(
+          {
+            ...product,
+            // status 0(판매중)만 담았지만 재고 수량은 API가 제공하지 않는다.
+            stock: null,
+            inStock: true,
+            tags: [...new Set([...(product.tags || []), "도매의신 월간인기"])],
+          },
+          {
+            rank,
+            rankScope: "도매의신 월간인기",
+            basisDate: null,
+            prevRank,
+            rankDelta,
+            isNew,
+            baselineDay: baseline?.day || null,
+            topic: q || null,
+            crossSource: false,
+            signals: signalsFor({
+              rank,
+              rankScope: "도매의신 월간인기",
+              rankDelta,
+              isNew,
+              prevRank,
+              topic: q || null,
+            }),
+          },
+        ),
+      );
+    });
+  }
+
   // 중복 제거(같은 소싱처·같은 상품코드) 후 필터·정렬
   const unique = [
     ...new Map(products.map((product) => [product.id, product])).values(),
@@ -801,6 +860,7 @@ export async function collectTrending(env = {}, params, options = {}) {
   const notes = [
     "도매꾹 순위는 Open API 인기상품순(so=ha)이며 판매 실적이 반영됩니다. 목록 API는 품절·판매중지 상품을 제외하고 돌려주므로 도매꾹 상품은 재고 있음으로 표시합니다.",
     "도매매 순위는 Open API 인기상품순(so=ha, market=supply)이며 도매매에서 판매 중인 상품만 돌려줍니다. 도매꾹과 상품번호가 겹쳐 ‘전체’ 보기에서는 중복을 막기 위해 소싱처를 ‘도매매’로 선택했을 때만 조회합니다.",
+    "도매의신 순위는 판매회원 Open API v13의 월간인기상품(item_last_month_hit.php) 반환 순서를 순위로 씁니다(실측 응답에 rank·조회수 필드가 없음). 재고 수량·MOQ는 제공되지 않으며, 소싱처를 ‘도매의신’으로 선택했을 때만 조회합니다.",
     "오너클랜은 판매사 API에 판매순위 정렬이 없어, 공개 홈의 ‘오너클랜 100’ 순위를 사용합니다. 재고·배송비는 로그인 후 상품 페이지에서 확인해야 합니다.",
     "온채널은 공개 상품센터의 사이트 판매랭킹(일 단위)과 베스트순 검색 결과를 사용합니다. 비회원에게는 공급가가 공개되지 않아 가격은 비어 있습니다.",
     "‘상승’ 표시는 직전 집계일의 순위 스냅샷과 비교한 값입니다. 첫 집계일에는 비교 기준이 없어 상승폭이 표시되지 않습니다.",
@@ -843,6 +903,16 @@ export async function collectTrending(env = {}, params, options = {}) {
           items: run.products?.length || 0,
           error: run.error || null,
         })),
+      },
+      domesin: {
+        ok: Boolean(wantDomesin) && domesinTrending?.ok === true,
+        configured: Boolean(env.DOMESIN_API_KEY),
+        requested: source === "domesin",
+        rankScope: "도매의신 월간인기",
+        items: domesinTrending?.items?.length || 0,
+        total: domesinTrending?.total ?? null,
+        fetched: domesinTrending?.fetched ?? 0,
+        error: domesinTrending && domesinTrending.ok === false ? domesinTrending.error || "조회 실패" : null,
       },
       ownerclan: {
         ok: Boolean(ownerclanPage?.ok),

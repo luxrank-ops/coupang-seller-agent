@@ -4,9 +4,10 @@ Cloudflare Workers 기반의 상품 탐색·비교·판매 준비 앱입니다. 
 
 ## 기능
 
-- **7개 소싱처 외부 검색**: 도매꾹, 도매매, 오너클랜, 온채널, 도매토피아, 1688, Alibaba. 입력한 키워드를 인코딩해 각 사이트를 새 탭에서 엽니다. 해외몰은 중국어/영어 검색을 권장합니다. 사이트 정책·로그인 상태에 따라 결과가 달라질 수 있습니다.
+- **8개 소싱처 외부 검색**: 도매꾹, 도매매, 도매의신, 오너클랜, 온채널, 도매토피아, 1688, Alibaba. 입력한 키워드를 인코딩해 각 사이트를 새 탭에서 엽니다. 해외몰은 중국어/영어 검색을 권장합니다. 사이트 정책·로그인 상태에 따라 결과가 달라질 수 있습니다.
 - **도매꾹 실시간 검색(기본값)**: 서버가 도매꾹 Open API 4.1 `getItemList`를 직접 호출합니다. 첫 화면은 기본 키워드(`수납`)로 실제 상품을 바로 보여주고, 검색어·공급가 범위(`mnp`/`mxp`)·1개부터 주문(`mnq=1`)·무료배송(`who=S`)이 모두 서버 조회 조건으로 전달됩니다. 더 보기로 다음 페이지를 이어 붙입니다.
 - **도매매 실시간 검색·상세(소싱처 선택)**: 같은 도매꾹 Open API 키를 `market=supply`로 호출해 도매매(배송대행) 상품을 조회합니다. `sourceId: "domemae"`, 라벨 `도매매`, 원문 URL `https://domeme.domeggook.com/s/{no}`(응답 `url` 우선). 목록은 도매매 판매 단가(`price`)·도매매 최소구매수량(`unitQty`)·도매매 배송비(`deli.who`/`fee`), 상세는 `price.supply`·`deli.supply`·`qty.supplyUnit`(도매매에는 `supplyMoq`가 없어 구매단위가 최소 구매 수량 역할)·재고·반품 정보를 읽습니다. 수량별 차등할인 가격 문자열(`1+1900|50+1890`)은 첫 구간 단가로 해석합니다. 검색→상세→마진·역마진 판정→AI SEO→피클 등록 요청 복사→WING CSV→쿠팡 최저가 검색이 도매꾹과 같은 흐름으로 동작합니다.
+- **도매의신 실시간 검색·상세(소싱처 선택)**: 판매회원 전용 Open API v13(`https://data.domesin.com/API/v13/`, `DOMESIN_API_KEY` + `m_id=hakdory75`)을 호출합니다. `sourceId: "domesin"`, 라벨 `도매의신`, 원문 URL `https://www.domesin.com/shop.html?p=view.html&icode={icode}`. 도매의신 `item_list.php`에는 **키워드(`kw`) 검색 파라미터가 없어**, 최근 2일(어제·오늘) 신규 상품 최대 500건(`item_list.php`)과 월간 인기 상품 500건(`item_last_month_hit.php`, 페이지당 100건 상한×5페이지)을 약 12분간 메모리 캐시에 두고 상품명·브랜드·제조사·키워드·카테고리·상품코드에서 키워드 필터링합니다. 최근 상품 창을 14일로 넓히면 `item_list.php` 응답이 12~13초까지 느려져(2026-12-23 실측) 2일 창으로 좁혔습니다(2일 약 452건, 0.4~6초). 품절(1)·단종(2)은 제외합니다. 상세는 `item_info.php`의 `price`·`delivery_type`(0 기본/1 무료/2 착불/3 수량별, `delivery_qty`=묶음배송수량)·`select_option`(옵션 최대 200개)·반품 가능/배송비를 읽고, **재고 수량·최소주문수량(MOQ)은 API가 제공하지 않아 `stock: null`·`minOrder: null`(미제공)로 정직하게 표시**합니다. 검색→상세→마진·역마진 판정→AI SEO→피클 등록 요청 복사→WING CSV→쿠팡 최저가 검색이 도매꾹과 같은 흐름으로 동작합니다.
 - **도매꾹 상세정보(4.6 `getItemView`)**: 상품 상세를 열면 재고·도매 MOQ·옵션 구성·카테고리 코드·배송 방법/부담/배송비·제주/도서 추가비·원산지·제조사·모델명·반품지·반품배송비·이미지 사용 허가를 실제 응답으로 보여줍니다. 도매매 상세도 같은 응답 구조에서 도매매 판매 조건 필드를 우선 읽습니다.
 - **아이디어 상품 발굴**: 예시 데이터가 아니라 아이디어성 키워드(접이식·무타공·원터치 등)로 도매꾹을 실제 조회해 1개부터 주문 가능한 상품만 모읍니다.
 - **오너클랜 판매사 API**: JWT 인증(`auth.ownerclan.com/auth`) → `api.ownerclan.com/v1/graphql` `allItems` 조회를 구현했습니다. 계정 인증 정보가 설정되지 않으면 목록에 나타나지 않고 “미연결”로 표시됩니다.
@@ -15,9 +16,10 @@ Cloudflare Workers 기반의 상품 탐색·비교·판매 준비 앱입니다. 
 - **실제 공급사 CSV 가져오기**: 미리보기, 행별 오류, 중복 상품 업데이트, UTF-8 CSV 내보내기. 파일은 서버로 업로드하지 않습니다.
 - **판매 준비**: 원가·배송비·마진·수수료 수정, 사실 기반 상품명/태그 초안, 등록 데이터 복사, **쿠팡 WING Open API 등록 실행**(서명 요청 실제 전송)과 등록 페이로드(JSON) 내려받기, 피클 비서 등록 요청문 복사.
 - **로컬 저장**: 가져온 상품/관심 상품 최대 1,000개, 판매 후보 최대 100개 및 작성 중인 초안. 같은 브라우저·같은 사이트 주소에서만 유지됩니다. 다른 기기와 동기화되지 않습니다. 저장소 차단/용량 초과는 경고합니다.
-- **🔥 급등 상품(판매·인기 순위)**: 사이드바 ‘급등 상품’ 탭이 도매꾹·오너클랜·온채널의 **공개된 판매·인기 순위**를 한 번에 모아 보여줍니다(`GET /api/trending`). 소싱처 칩에 `도매매`가 추가되어 선택하면 `market=supply` 인기상품순을 따로 조회합니다(도매꾹과 상품번호가 겹쳐 ‘전체’ 보기에는 섞지 않습니다).
+- **🔥 급등 상품(판매·인기 순위)**: 사이드바 ‘급등 상품’ 탭이 도매꾹·오너클랜·온채널의 **공개된 판매·인기 순위**를 한 번에 모아 보여줍니다(`GET /api/trending`). 소싱처 칩에 `도매매`가 추가되어 선택하면 `market=supply` 인기상품순을 따로 조회합니다(도매꾹과 상품번호가 겹쳐 ‘전체’ 보기에는 섞지 않습니다). 소싱처 칩에 `도매의신`도 추가되어 선택하면 월간인기상품 API(`item_last_month_hit.php`)를 따로 조회합니다(월간 순위라 일 단위 급등과 성격이 다르고 상류 호출을 늘리지 않기 위해 ‘전체’ 보기에는 섞지 않습니다).
   - 도매꾹: Open API 인기상품순(`so=ha`). 판매 실적이 반영된 순서이며 품절·판매중지 상품은 응답에 없습니다.
   - 도매매: Open API 인기상품순(`so=ha`, `market=supply`). 소싱처를 ‘도매매’로 선택했을 때만 조회하며, 도매매 판매 단가·최소구매수량·배송비로 정규화합니다.
+  - 도매의신: 판매회원 Open API v13 `item_last_month_hit.php`(월간인기상품) 반환 순서를 순위로 씁니다(실측 응답에 문서의 `rank`·`hit_count`·`order_count` 필드가 없음). 소싱처를 ‘도매의신’으로 선택했을 때만 조회하며, 재고 수량·MOQ는 제공되지 않습니다.
   - 오너클랜: 공개 홈의 ‘오너클랜 100’(1~100위, 공급가 공개) 순위와 인기 키워드.
   - 온채널: 공개 상품센터의 사이트 판매랭킹순 TOP10(기준일 표시)과 베스트순(`orderby=best`). 비회원 가격은 비공개라 공급가를 비웁니다.
   - ‘상승’ 표시는 **직전 집계일의 순위 스냅샷**과 비교한 값입니다(스냅샷은 Cache API에 보관, 첫 배포일에는 비교 기준이 없습니다).
@@ -31,7 +33,7 @@ Cloudflare Workers 기반의 상품 탐색·비교·판매 준비 앱입니다. 
   - 순마진율 5% 미만은 `review`(사람 확인)로 내려 자동 등록하지 않습니다.
   - **최저가를 모르는 상품은 추정하지 않습니다.** `lowest_price` 검수 항목이 ‘확인 필요(pending)’로 남습니다. 이때는 다른 검수를 통과하면 기존과 같이 `ready`가 될 수 있고, 등록 직전 WING에서 최저가를 확인해 흑자인 경우에만 등록하는 규칙이 그대로 적용됩니다. 최저가를 넘기면(`marketPrices`) 그 확인도 자동 판정으로 바뀝니다.
   - `GET/POST /api/margin/assess` — `{wholesalePrice, shippingFee, marketPrice, coupangFeeRate?, undercut?}`로 판정만 조회합니다(응답: `assessment`, `blockRegistration`). `GET /api/trending/queue?marketPrices={"상품id":12900}`로 큐에 최저가를 넘기면 서버가 자동 차단합니다.
-- **연동 상태 표시**: `/api/health`와 화면 상단 칩이 도매꾹·도매매·오너클랜·WING·AI 연결 여부를 실제 점검 결과로 보여줍니다(`/api/health`의 `domemae`는 `market=supply` 실조회 샘플 1건 포함). 연결되지 않은 소싱처는 결과에 섞이지 않습니다(온채널·도매토피아·1688·Alibaba는 외부 검색 바로가기만 제공).
+- **연동 상태 표시**: `/api/health`와 화면 상단 칩이 도매꾹·도매매·도매의신·오너클랜·WING·AI 연결 여부를 실제 점검 결과로 보여줍니다(`/api/health`의 `domemae`는 `market=supply`, `domesin`은 `item_list.php` 실조회 샘플 1건 포함). 연결되지 않은 소싱처는 결과에 섞이지 않습니다(온채널·도매토피아·1688·Alibaba는 외부 검색 바로가기만 제공).
 - **🤖 AI 운영팀(4단계 에이전트 팀)**: 사이드바 ‘AI 운영팀’ 탭이 1팀 발굴 → 2팀 검수·가격 → 3팀 등록 → 4팀 판매·CS 감시의 상태·규칙·오늘 큐를 한 화면에 보여줍니다.
   - `GET /api/agents/status` — 4팀 상태, 규칙, 오늘 큐 요약(`readyCount`, `dailyQuota`, `hardCap`, `verdictCounts`)·최근 실행 로그(`?registeredToday=`로 오늘 등록 건수 전달, 상태 캐시 없이 매번 계산).
   - `POST /api/agents/run` — `{"team":"discovery|audit|registration|monitoring"}`을 즉시 실행해 최신 스캔·검수 결과와 실행 로그를 돌려줍니다. 등록·주문 같은 외부 변경은 하지 않습니다.
@@ -109,7 +111,8 @@ npm run deploy          # Cloudflare 권한이 있는 운영 환경에서만 실
 
 | 이름 | 용도 |
 | --- | --- |
-| `DOMEGGOOK_API_KEY` | 도매꾹 Open API 키(`aid`) |
+| `DOMEGGOOK_API_KEY` | 도매꾹 Open API 키(`aid`, 도매매 `market=supply`에 공용) |
+| `DOMESIN_API_KEY` | 도매의신 판매회원 Open API 키 (`DOMESIN_MEMBER_ID` 기본값 `hakdory75`) |
 | `OWNERCLAN_USERNAME` / `OWNERCLAN_PASSWORD` | 오너클랜 판매사 계정(JWT 발급, 인증 응답은 plain text JWT). `OWNERCLAN_TOKEN`으로 토큰만 넣어도 됩니다 |
 | `WING_ACCESS_KEY` / `WING_SECRET_KEY` | 쿠팡 WING Open API 서명 키 |
 | `WING_VENDOR_ID` / `WING_REGISTERED_IP` | 업체코드, WING에 등록된 IP(안내용) |
@@ -117,6 +120,7 @@ npm run deploy          # Cloudflare 권한이 있는 운영 환경에서만 실
 
 ```bash
 npx wrangler secret put DOMEGGOOK_API_KEY
+npx wrangler secret put DOMESIN_API_KEY
 npx wrangler secret put OWNERCLAN_USERNAME
 npx wrangler secret put OWNERCLAN_PASSWORD
 npx wrangler secret put WING_ACCESS_KEY
@@ -168,7 +172,8 @@ UTF-8 CSV, 최대 2MB/1,000행. 필수 열은 `상품명`, `도매가`입니다.
 public/               정적 대시보드, 스타일, 브라우저 로직
 public/lib/           공통 상품·CSV·마진·저장소·소싱처 모듈
 src/index.js          Worker API 및 정적 자산 라우팅
-src/sourcing.js       도매꾹 Open API 어댑터(목록 4.1·상세 4.6)
+src/sourcing.js       도매꾹 Open API 어댑터(목록 4.1·상세 4.6, 도매매 market=supply 포함)
+src/domesin.js        도매의신 판매회원 Open API v13 어댑터(목록 풀 캐시·상세·월간인기·probe)
 src/ownerclan.js      오너클랜 판매사 GraphQL 어댑터(JWT)
 src/wing.js           쿠팡 WING Open API 서명·등록 클라이언트
 src/trending.js       급등 순위 수집·순위 스냅샷·안전 등록 큐
