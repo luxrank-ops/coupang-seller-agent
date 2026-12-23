@@ -56,6 +56,13 @@
         <button class="nav-item" data-view="trending">
           <span data-icon="flame"></span>급등 상품<span class="nav-new">HOT</span>
         </button>
+        <button class="nav-item" data-view="registerqueue">
+          <span data-icon="bag"></span>등록 큐<span
+            class="nav-count"
+            id="registerQueueNavCount"
+            >0</span
+          >
+        </button>
         <button class="nav-item" data-view="agents">
           <span data-icon="bot"></span>AI 운영팀<span class="nav-new">4팀</span>
         </button>
@@ -485,9 +492,9 @@
                 </button>
               </div>
               <div id="oneStopBulkError" class="alert alert-danger" role="alert" hidden></div>
-              <div id="oneStopBulkResult" hidden style="margin-top: 16px;">
+              <div id="oneStopBulkResult" class="mt-16" hidden>
                 <div id="oneStopBulkSummary" class="onestop-bulk-summary"></div>
-                <div class="onestop-action-buttons" style="margin-bottom: 12px;">
+                <div class="onestop-action-buttons mb-12">
                   <button type="button" id="oneStopBulkAddPrepBtn" class="button button-secondary">
                     <span data-icon="bag"></span>선택 상품 판매 준비함에 일괄 담기
                   </button>
@@ -560,7 +567,7 @@
                       </div>
                     </div>
                   </div>
-                  <div class="onestop-field-row" style="margin-top: 12px;">
+                  <div class="onestop-field-row mt-12">
                     <label class="onestop-field">
                       <span>대표 이미지 URL</span>
                       <input id="oneStopImageUrl" type="url" placeholder="https://..." />
@@ -571,7 +578,7 @@
                     </label>
                   </div>
                   <div id="oneStopCategoryRecommend" class="onestop-cat-recommend" hidden></div>
-                  <label class="onestop-field" style="margin-top: 12px;">
+                  <label class="onestop-field mt-12">
                     <span>상품 설명 / 메모</span>
                     <textarea id="oneStopDescription" rows="3" maxlength="2000" placeholder="상세 설명이나 특징을 입력하세요"></textarea>
                   </label>
@@ -642,7 +649,7 @@
                       <input id="oneStopReturnRate" type="number" min="0" max="30" step="1" value="3" />
                     </label>
                   </div>
-                  <div id="oneStopRealProfitSummary" class="onestop-margin-grid" style="margin-top: 12px;"></div>
+                  <div id="oneStopRealProfitSummary" class="onestop-margin-grid mt-12"></div>
                 </div>
 
                 <div class="onestop-card">
@@ -671,7 +678,7 @@
                       <span data-icon="arrow-up-right"></span>쿠팡 WING 바로 등록
                     </button>
                   </div>
-                  <div class="onestop-action-buttons" style="margin-top: 8px;">
+                  <div class="onestop-action-buttons mt-8">
                     <button type="button" id="oneStopExportWingBtn" class="button button-quiet">
                       <span data-icon="download"></span>WING 엑셀(CSV) 다운로드
                     </button>
@@ -698,7 +705,7 @@
               판매 중이거나 준비 중인 상품의 공급사 페이지를 다시 점검해 품절, 공급가 인상,
               현재 판매가 기준 역마진 위험을 한눈에 감지합니다.
             </p>
-            <div class="onestop-action-buttons" style="max-width: 560px;">
+            <div class="onestop-action-buttons onestop-action-buttons-narrow">
               <button type="button" id="monitorRunAllBtn" class="button button-primary">
                 <span data-icon="sparkles"></span>전체 상태 점검 실행
               </button>
@@ -798,6 +805,61 @@
             <span data-icon="calculator"></span>순위는 각 도매몰이 공개한
             판매·인기 순위이며 판매량 예측이 아닙니다. 공급가·배송비·재고·법정
             인증은 등록 전에 공급사에서 최종 확인하세요.
+          </p>
+        </section>
+
+        <section id="registerQueueView" hidden aria-labelledby="registerQueueHeading">
+          <section class="hero queue-hero">
+            <div class="hero-copy">
+              <div class="eyebrow">
+                <span class="eyebrow-line"></span>REGISTER QUEUE
+              </div>
+              <h1 id="registerQueueHeading">
+                고른 상품을 승인 대기열에,<br />차곡차곡 쌓아두세요<span
+                  class="accent-dot"
+                  >.</span
+                >
+              </h1>
+              <p>
+                4대 소싱처(도매꾹·도매매·오너클랜·도매의신)나 급등 상품에서 고른 상품을<br
+                  class="mobile-break"
+                />
+                버튼 한 번으로 담고, 피클 승인 뒤 승인된 건만 쿠팡 WING에 등록합니다.
+              </p>
+              <div class="hero-meta" id="registerQueueMeta">
+                <span
+                  ><span data-icon="bag"></span>등록 대기열
+                  <strong>실시간 저장</strong></span
+                >
+              </div>
+            </div>
+            <div class="trending-hero-actions">
+              <button class="button button-secondary" data-action="queue-refresh">
+                <span data-icon="refresh"></span>새로 고침
+              </button>
+              <button class="button button-primary" data-view="trending">
+                <span data-icon="flame"></span>급등 상품에서 담기
+              </button>
+            </div>
+          </section>
+          <div
+            id="queueChips"
+            class="trend-chips queue-chips"
+            role="group"
+            aria-label="등록 큐 상태 필터"
+          ></div>
+          <div
+            id="queueError"
+            class="alert alert-error"
+            role="alert"
+            hidden
+          ></div>
+          <p id="queueStatus" class="trending-status" aria-live="polite"></p>
+          <div id="queueList" class="queue-list"></div>
+          <p class="estimate-disclaimer">
+            <span data-icon="shield"></span>등록 대기열은 승인 대기 목록일 뿐
+            쿠팡 등록을 실행하지 않습니다. 실제 WING 등록은 피클 승인 카드
+            이후에만 진행하며, 등록완료는 WING 상품ID를 기록해야 완료됩니다.
           </p>
         </section>
 
@@ -1078,7 +1140,7 @@
                   필수입니다. 코드를 비워두면 등록을 보내지 않고 부족한 항목을
                   알려줍니다. 코드는 WING 카테고리 검색에서 확인하세요.
                 </p>
-                <div class="editor-actions" style="margin-top: 10px; border-top: none; padding-top: 0;">
+                <div class="editor-actions editor-actions-flush">
                   <button
                     type="button"
                     class="button button-primary"
@@ -1094,7 +1156,14 @@
                   >
                 </div>
                 <div id="registerResult" class="alert" hidden></div>
-                <div class="editor-actions" style="margin-top: 10px; border-top: none; padding-top: 0;">
+                <div class="editor-actions editor-actions-flush">
+                  <button
+                    type="button"
+                    class="button button-primary"
+                    id="enqueueRegisterQueue"
+                  >
+                    <span data-icon="bag"></span>등록 대기열 담기
+                  </button>
                   <button
                     type="button"
                     class="button button-secondary"

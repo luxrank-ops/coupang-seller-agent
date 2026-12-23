@@ -33,6 +33,12 @@ Cloudflare Workers 기반의 상품 탐색·비교·판매 준비 앱입니다. 
   - 순마진율 5% 미만은 `review`(사람 확인)로 내려 자동 등록하지 않습니다.
   - **최저가를 모르는 상품은 추정하지 않습니다.** `lowest_price` 검수 항목이 ‘확인 필요(pending)’로 남습니다. 이때는 다른 검수를 통과하면 기존과 같이 `ready`가 될 수 있고, 등록 직전 WING에서 최저가를 확인해 흑자인 경우에만 등록하는 규칙이 그대로 적용됩니다. 최저가를 넘기면(`marketPrices`) 그 확인도 자동 판정으로 바뀝니다.
   - `GET/POST /api/margin/assess` — `{wholesalePrice, shippingFee, marketPrice, coupangFeeRate?, undercut?}`로 판정만 조회합니다(응답: `assessment`, `blockRegistration`). `GET /api/trending/queue?marketPrices={"상품id":12900}`로 큐에 최저가를 넘기면 서버가 자동 차단합니다.
+- **🗂 등록 대기열(Register Queue)**: 4대 소싱처 상품 상세·판매 준비·급등 상품 카드의 **`등록 대기열 담기`** 버튼으로 고른 상품을 영속 큐에 담습니다. 저장소는 Durable Object(`REGISTER_QUEUE_DO`, 클래스 `RegisterQueueDurableObject`, `new_sqlite_classes`)라 담은 직후 목록이 바로 보입니다.
+  - `GET /api/register-queue?status=&source=&origin=&sort=&limit=` — 항목 목록과 상태별 카운트(`queued`, `approved`, `registered`, `hold`, `rejected`, `cancelled`, `trending`, `pending`, `total`). 기본 정렬은 급등 우선(`sort=trending`), `sort=newest|oldest` 선택 가능. `origin=trending`은 급등 상품만 거릅니다.
+  - `POST /api/register-queue` — 필수 `source`(`domeggook|domemae|ownerclan|domesin`)·`itemNo`·`title`·`wholesalePrice`(>0)·`sourceUrl`(https). 역마진(`isLoss`/`blockRegistration` 또는 `marketPrice` 판정 `isLoss`)은 `400 LOSS_BLOCKED`, 같은 `source+itemNo`의 활성 항목(`queued`/`approved`/`registered`/`hold`)은 `409 DUPLICATE`. 재고·최소주문·KC 확인이 비면 자동 `hold`와 `warnings[]`를 달고, `originTag: "trending"`·`trendScope`·`trendRank`로 급등 출처를 기록합니다.
+  - `PATCH /api/register-queue/:id` — 상태 전환(`queued↔hold`, `queued/hold→approved/rejected/cancelled`, `approved→registered`(WING 상품ID 필수), `rejected/cancelled→queued`), `wingProductId`·`wingUrl`·`note`·`displayTitle`·`recommendedPrice` 갱신과 `history[]` 기록.
+  - `DELETE /api/register-queue/:id` — `queued`/`cancelled`/`rejected` 항목만 삭제합니다.
+  - `REGISTER_QUEUE_TOKEN` 시크릿을 설정했을 때만 변경 API(`POST`/`PATCH`/`DELETE`)에 `X-Register-Queue-Token` 또는 `Authorization: Bearer`를 요구합니다(미설정 시 앱 UI 그대로 동작).
 - **연동 상태 표시**: `/api/health`와 화면 상단 칩이 도매꾹·도매매·도매의신·오너클랜·WING·AI 연결 여부를 실제 점검 결과로 보여줍니다(`/api/health`의 `domemae`는 `market=supply`, `domesin`은 `item_list.php` 실조회 샘플 1건 포함). 연결되지 않은 소싱처는 결과에 섞이지 않습니다(온채널·도매토피아·1688·Alibaba는 외부 검색 바로가기만 제공).
 - **🤖 AI 운영팀(4단계 에이전트 팀)**: 사이드바 ‘AI 운영팀’ 탭이 1팀 발굴 → 2팀 검수·가격 → 3팀 등록 → 4팀 판매·CS 감시의 상태·규칙·오늘 큐를 한 화면에 보여줍니다.
   - `GET /api/agents/status` — 4팀 상태, 규칙, 오늘 큐 요약(`readyCount`, `dailyQuota`, `hardCap`, `verdictCounts`)·최근 실행 로그(`?registeredToday=`로 오늘 등록 건수 전달, 상태 캐시 없이 매번 계산).
@@ -177,6 +183,7 @@ src/domesin.js        도매의신 판매회원 Open API v13 어댑터(목록 �
 src/ownerclan.js      오너클랜 판매사 GraphQL 어댑터(JWT)
 src/wing.js           쿠팡 WING Open API 서명·등록 클라이언트
 src/trending.js       급등 순위 수집·순위 스냅샷·안전 등록 큐
+src/registerQueue.js  등록 대기열 API·Durable Object 저장소·상태 전환 검증
 src/agents.js         4단계 AI 운영팀 상태·수동 실행·실행 로그
 src/ideaDiscovery.js  실시간 아이디어 키워드 발굴
 tests/fixtures/       테스트 전용 예시 상품(앱 응답에는 사용하지 않음)

@@ -39,6 +39,29 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const PAGE_SIZE = 12;
+const QUEUE_SOURCES = ["domeggook", "domemae", "ownerclan", "domesin"];
+const QUEUE_SOURCE_NAMES = {
+  domeggook: "도매꾹",
+  domemae: "도매매",
+  ownerclan: "오너클랜",
+  domesin: "도매의신",
+};
+const QUEUE_STATUS_LABELS = {
+  queued: "대기",
+  hold: "보류",
+  approved: "승인됨",
+  registered: "등록완료",
+  rejected: "반려",
+  cancelled: "취소",
+};
+const QUEUE_FILTERS = [
+  { id: "all", label: "전체" },
+  { id: "queued", label: "대기" },
+  { id: "approved", label: "승인됨" },
+  { id: "registered", label: "등록완료" },
+  { id: "hold", label: "보류·반려" },
+  { id: "trending", label: "🔥 급등" },
+];
 const money = (value) =>
   value === null || value === undefined
     ? "확인 필요"
@@ -58,7 +81,9 @@ try {
 const saved = loadWorkspace(browserStorage);
 const urlParams = new URLSearchParams(location.search);
 const state = {
-  view: ["favorites", "preparation", "agents"].includes(location.hash.slice(1))
+  view: ["favorites", "preparation", "agents", "registerqueue", "trending"].includes(
+    location.hash.slice(1),
+  )
     ? location.hash.slice(1)
     : "discover",
   mode: saved.mode,
@@ -130,6 +155,25 @@ const state = {
     queueOpen: false,
     queueLoading: false,
   },
+  queue: {
+    items: [],
+    counts: {
+      queued: 0,
+      approved: 0,
+      registered: 0,
+      hold: 0,
+      rejected: 0,
+      cancelled: 0,
+      trending: 0,
+      pending: 0,
+      total: 0,
+    },
+    loading: false,
+    error: "",
+    filter: "all",
+    loaded: false,
+    adding: new Set(),
+  },
 };
 let toastTimer,
   liveController,
@@ -198,6 +242,7 @@ function renderCurrentView() {
   if (state.view === "preparation") renderPreparation();
   else if (state.view === "trending") renderTrending();
   else if (state.view === "agents") renderAgents();
+  else if (state.view === "registerqueue") renderRegisterQueue();
   else renderCatalog();
 }
 
@@ -443,6 +488,12 @@ function renderProductCard(product) {
     favorite = state.favorites.has(product.id),
     compared = state.compare.has(product.id);
   const id = esc(product.id);
+  const queueRow =
+    state.view === "trending" &&
+    product.dataKind === "live" &&
+    QUEUE_SOURCES.includes(product.sourceId)
+      ? `<div class="product-queue-row"><button type="button" class="button button-secondary queue-add-button" data-action="enqueue" data-id="${id}" ${state.queue.adding.has(product.id) ? "disabled" : ""}>${icon("flame")}${state.queue.adding.has(product.id) ? "담는 중…" : "등록 대기열 담기"}</button></div>`
+      : "";
   const shipping =
     product.shippingFee === null
       ? "배송비 확인 필요"
@@ -452,7 +503,7 @@ function renderProductCard(product) {
   return `<article class="product-card ${selected ? "is-selected" : ""}" data-product="${id}">
     <div class="product-image-wrap"><button class="product-art-button" data-action="detail" data-id="${id}" aria-label="${esc(product.name)} 상세 보기">${productVisual(product)}</button><div class="product-badges"><span class="product-badge ${product.dataKind === "live" ? "live" : ""}">${kindLabel(product)}</span><span class="product-badge fulfillment">${FULFILLMENTS[product.fulfillment] || "방식 확인 필요"}</span>${product.rank ? `<span class="product-badge trend">${icon("flame")}${product.rank}위</span>` : ""}${product.rankDelta > 0 ? `<span class="product-badge rising">▲${product.rankDelta}</span>` : product.isNew && product.baselineDay ? '<span class="product-badge fresh">NEW</span>' : ""}${marginBadge(product)}</div><button class="favorite-button" data-action="favorite" data-id="${id}" aria-label="${esc(product.name)} ${favorite ? "관심 상품 해제" : "관심 상품 저장"}" aria-pressed="${favorite}">${icon("heart")}</button></div>
     <div class="product-info"><div class="product-source"><span class="source-mini-dot"></span>${esc(source.name)}${product.dataKind === "demo" ? '<span class="source-inline-note">· 소싱처 예시</span>' : ""}</div>${Array.isArray(product.signals) && product.signals.length ? `<p class="product-signals">${product.signals.slice(0, 3).map((signal) => `<span>${esc(signal)}</span>`).join("")}</p>` : ""}<button class="product-name" data-action="detail" data-id="${id}">${esc(product.name)}</button><div class="product-price-row"><strong class="product-price">${product.wholesalePrice === null ? "확인 필요" : product.wholesalePrice.toLocaleString("ko-KR") + "<small>원</small>"}</strong><span class="price-caption">${product.dataKind === "demo" ? "예시 공급가" : "공급가"}</span></div><div class="product-terms"><span>최소 ${product.minOrder === null ? "수량 확인" : product.minOrder.toLocaleString("ko-KR") + "개"}</span><span class="terms-divider">·</span><span>${shipping}</span></div><div class="product-estimate ${estimate ? "" : "unknown"}">${estimate ? `<span>권장가 <b>${money(estimate.salePrice)}</b></span><span>예상 이익 <strong>+${money(estimate.netProfit)}</strong></span>` : "<span>배송비·공급가 확인 후 이익 계산</span>"}</div>${marginSummary(product)}</div>
-    <div class="product-actions"><button class="compare-button" data-action="compare" data-id="${id}" aria-label="${esc(product.name)} 비교 ${compared ? "해제" : "추가"}" aria-pressed="${compared}">${icon("columns")}비교</button><button class="select-button" data-action="select" data-id="${id}" aria-label="${esc(product.name)} 판매 후보 ${selected ? "해제" : "선택"}" aria-pressed="${selected}">${icon(selected ? "check" : "plus")}${selected ? "선택됨" : "선택하기"}</button></div>
+    <div class="product-actions"><button class="compare-button" data-action="compare" data-id="${id}" aria-label="${esc(product.name)} 비교 ${compared ? "해제" : "추가"}" aria-pressed="${compared}">${icon("columns")}비교</button><button class="select-button" data-action="select" data-id="${id}" aria-label="${esc(product.name)} 판매 후보 ${selected ? "해제" : "선택"}" aria-pressed="${selected}">${icon(selected ? "check" : "plus")}${selected ? "선택됨" : "선택하기"}</button></div>${queueRow}
   </article>`;
 }
 
@@ -584,6 +635,7 @@ function setView(view, initial = false) {
       "onestop",
       "monitor",
       "trending",
+      "registerqueue",
       "favorites",
       "preparation",
       "agents",
@@ -610,6 +662,7 @@ function setView(view, initial = false) {
     onestop: "URL 원스톱",
     monitor: "가격·품절 모니터링",
     trending: "급등 상품",
+    registerqueue: "등록 큐",
     favorites: "관심 상품",
     preparation: "판매 준비",
     agents: "AI 운영팀",
@@ -618,12 +671,14 @@ function setView(view, initial = false) {
   $("catalogView").hidden =
     view === "preparation" ||
     view === "trending" ||
+    view === "registerqueue" ||
     view === "agents" ||
     view === "onestop" ||
     view === "monitor";
   $("oneStopView").hidden = view !== "onestop";
   $("monitorView").hidden = view !== "monitor";
   $("trendingView").hidden = view !== "trending";
+  $("registerQueueView").hidden = view !== "registerqueue";
   $("agentsView").hidden = view !== "agents";
   $("prepareView").hidden = view !== "preparation";
   $("discoverHero").hidden = view !== "discover";
@@ -632,6 +687,7 @@ function setView(view, initial = false) {
   $("dataMode").hidden =
     view === "favorites" ||
     view === "agents" ||
+    view === "registerqueue" ||
     view === "onestop" ||
     view === "monitor";
   renderBadges();
@@ -644,6 +700,9 @@ function setView(view, initial = false) {
   } else if (view === "trending") {
     renderTrending();
     if (!state.trending.items.length && !state.trending.loading) loadTrending();
+  } else if (view === "registerqueue") {
+    renderRegisterQueue();
+    loadRegisterQueue();
   } else if (view === "agents") {
     renderAgents();
     if (!state.agents.data && !state.agents.loading) loadAgents();
@@ -777,9 +836,14 @@ function showProduct(id, open = true) {
     estimate = estimateProduct(product),
     selected = state.selected.has(id),
     favorite = state.favorites.has(id);
+  const risk = marginRisk(product);
+  const queueable =
+    product.dataKind === "live" &&
+    QUEUE_SOURCES.includes(product.sourceId) &&
+    Boolean(safeExternalUrl(product.url));
   const link = productLink(product);
   $("productDialogContent").innerHTML =
-    `<div class="product-detail-top"><span>${categoryName(product.categoryId)} · ${kindLabel(product)} 상품</span><button class="icon-button" data-close="productDialog" aria-label="상품 상세 닫기">${icon("x")}</button></div><div class="product-detail-body"><div class="detail-art">${productVisual(product)}</div><div class="detail-data"><div class="product-source"><span class="source-mini-dot"></span>${esc(source.name)}${product.dataKind === "demo" ? " · 소싱처 예시" : ""}</div><h2 id="productDialogTitle">${esc(product.name)}</h2><div class="detail-price">${money(product.wholesalePrice)} <small>${product.dataKind === "demo" ? "예시 공급가" : "공급가"}</small></div><dl class="detail-terms"><dt>공급사 배송비</dt><dd>${money(product.shippingFee)}</dd><dt>최소 주문 수량</dt><dd>${product.minOrder === null ? "확인 필요" : product.minOrder.toLocaleString("ko-KR") + "개"}</dd><dt>판매 방식</dt><dd>${FULFILLMENTS[product.fulfillment] || "확인 필요"}</dd><dt>상품코드</dt><dd>${esc(product.sku || "미입력")}</dd><dt>재고·판매 권한</dt><dd>공급사 확인 필요</dd></dl><p class="detail-description">${esc(product.description || "상품의 구성과 거래 조건은 공급사에서 확인하세요.")}</p></div></div><div class="market-box"><div class="market-box-head"><strong>쿠팡 동급 최저가 대비 역마진 자동 판정</strong><span>최저가 − 100원 기준</span></div><div class="market-box-form"><input id="detailMarketPrice" type="number" min="1" max="100000000" step="1" inputmode="numeric" value="${marketPriceOf(product) ?? ""}" placeholder="쿠팡 최저가(배송비 포함)" aria-label="쿠팡 동급 최저가" /><button class="button button-secondary button-small" data-action="market-save" data-id="${esc(id)}">최저가 저장</button></div>${marketSearchHint(product.name)}<div id="detailMarginGuard">${marginSummary(product) || '<p class="margin-guard hint">쿠팡에서 동일 상품 최저가를 확인해 입력하면, 최저가 − 100원에서도 남는 금액을 자동 계산해 역마진 상품을 차단합니다.</p>'}</div></div><div id="detailLive" class="detail-live"></div><div class="detail-bottom"><div class="detail-estimate"><span>${estimate ? "권장 판매가 " + money(estimate.salePrice) : "공급가·배송비 확인 후 계산 가능"}</span>${estimate ? "<strong>예상 이익 +" + money(estimate.netProfit) + "</strong>" : ""}</div><p class="form-hint">목표마진 30%·수수료 10.8%, 1개 판매 기준 추정. 부가세 정산·광고·반품비 등 제외.</p>${product.dataKind === "demo" ? '<div class="inline-warning">기능 체험용 예시입니다. 해당 도매몰의 실제 취급 상품·가격·재고가 아닙니다. 아래 링크는 실제 상품 원문이 아닌 유사 상품 키워드 검색입니다.</div>' : '<div class="inline-warning">공급가·배송비·MOQ·재고와 이미지 사용 권한, 법정 인증 등 판매 요건을 최종 확인하세요. API·CSV 정보는 자동 동기화되지 않습니다.</div>'}<div class="detail-footer">${link ? `<a class="button button-secondary" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${product.dataKind === "demo" || !product.url ? "도매몰에서 유사 상품 찾기" : "공급사 상품 원문 보기"} ${icon("arrow-up-right")}</a>` : ""}<button class="button button-secondary" data-action="favorite" data-id="${esc(id)}" aria-pressed="${favorite}">${icon("heart")}${favorite ? "관심 저장됨" : "관심 상품"}</button><button class="button ${selected ? "button-secondary is-selected" : "button-primary"}" data-action="select" data-id="${esc(id)}" aria-pressed="${selected}">${icon(selected ? "check" : "plus")}${selected ? "선택 해제" : "판매 후보로 선택"}</button></div></div>`;
+    `<div class="product-detail-top"><span>${categoryName(product.categoryId)} · ${kindLabel(product)} 상품</span><button class="icon-button" data-close="productDialog" aria-label="상품 상세 닫기">${icon("x")}</button></div><div class="product-detail-body"><div class="detail-art">${productVisual(product)}</div><div class="detail-data"><div class="product-source"><span class="source-mini-dot"></span>${esc(source.name)}${product.dataKind === "demo" ? " · 소싱처 예시" : ""}</div><h2 id="productDialogTitle">${esc(product.name)}</h2><div class="detail-price">${money(product.wholesalePrice)} <small>${product.dataKind === "demo" ? "예시 공급가" : "공급가"}</small></div><dl class="detail-terms"><dt>공급사 배송비</dt><dd>${money(product.shippingFee)}</dd><dt>최소 주문 수량</dt><dd>${product.minOrder === null ? "확인 필요" : product.minOrder.toLocaleString("ko-KR") + "개"}</dd><dt>판매 방식</dt><dd>${FULFILLMENTS[product.fulfillment] || "확인 필요"}</dd><dt>상품코드</dt><dd>${esc(product.sku || "미입력")}</dd><dt>재고·판매 권한</dt><dd>공급사 확인 필요</dd></dl><p class="detail-description">${esc(product.description || "상품의 구성과 거래 조건은 공급사에서 확인하세요.")}</p></div></div><div class="market-box"><div class="market-box-head"><strong>쿠팡 동급 최저가 대비 역마진 자동 판정</strong><span>최저가 − 100원 기준</span></div><div class="market-box-form"><input id="detailMarketPrice" type="number" min="1" max="100000000" step="1" inputmode="numeric" value="${marketPriceOf(product) ?? ""}" placeholder="쿠팡 최저가(배송비 포함)" aria-label="쿠팡 동급 최저가" /><button class="button button-secondary button-small" data-action="market-save" data-id="${esc(id)}">최저가 저장</button></div>${marketSearchHint(product.name)}<div id="detailMarginGuard">${marginSummary(product) || '<p class="margin-guard hint">쿠팡에서 동일 상품 최저가를 확인해 입력하면, 최저가 − 100원에서도 남는 금액을 자동 계산해 역마진 상품을 차단합니다.</p>'}</div></div><div id="detailLive" class="detail-live"></div><div class="detail-bottom"><div class="detail-estimate"><span>${estimate ? "권장 판매가 " + money(estimate.salePrice) : "공급가·배송비 확인 후 계산 가능"}</span>${estimate ? "<strong>예상 이익 +" + money(estimate.netProfit) + "</strong>" : ""}</div><p class="form-hint">목표마진 30%·수수료 10.8%, 1개 판매 기준 추정. 부가세 정산·광고·반품비 등 제외.</p>${product.dataKind === "demo" ? '<div class="inline-warning">기능 체험용 예시입니다. 해당 도매몰의 실제 취급 상품·가격·재고가 아닙니다. 아래 링크는 실제 상품 원문이 아닌 유사 상품 키워드 검색입니다.</div>' : '<div class="inline-warning">공급가·배송비·MOQ·재고와 이미지 사용 권한, 법정 인증 등 판매 요건을 최종 확인하세요. API·CSV 정보는 자동 동기화되지 않습니다.</div>'}<div class="detail-footer">${link ? `<a class="button button-secondary" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${product.dataKind === "demo" || !product.url ? "도매몰에서 유사 상품 찾기" : "공급사 상품 원문 보기"} ${icon("arrow-up-right")}</a>` : ""}${queueable ? `<button class="button button-primary" data-action="enqueue" data-id="${esc(id)}" ${risk?.isLoss ? "disabled" : ""}>${icon("bag")}${risk?.isLoss ? "역마진 · 담기 차단" : "등록 대기열 담기"}</button>` : ""}<button class="button button-secondary" data-action="favorite" data-id="${esc(id)}" aria-pressed="${favorite}">${icon("heart")}${favorite ? "관심 저장됨" : "관심 상품"}</button><button class="button ${selected ? "button-secondary is-selected" : "button-primary"}" data-action="select" data-id="${esc(id)}" aria-pressed="${selected}">${icon(selected ? "check" : "plus")}${selected ? "선택 해제" : "판매 후보로 선택"}</button></div></div>`;
   if (open) openDialog("productDialog");
   if (
     product.dataKind === "live" &&
@@ -1366,6 +1430,399 @@ async function loadTrendQueue() {
   } finally {
     trending.queueLoading = false;
     renderTrending();
+  }
+}
+
+/* ── 등록 대기열(Register Queue) ────────────────────────────────────────
+ * 소싱처에서 고른 상품을 POST /api/register-queue 로 담고,
+ * 상태 전환은 PATCH /api/register-queue/:id, 삭제는 DELETE 로 처리한다.
+ */
+function renderQueueBadge() {
+  const badge = $("registerQueueNavCount");
+  if (badge) badge.textContent = String(Number(state.queue.counts?.pending ?? 0));
+}
+
+function queueQueryParams() {
+  const params = new URLSearchParams({ limit: "100", sort: "trending" });
+  if (state.queue.filter === "trending") params.set("origin", "trending");
+  else if (state.queue.filter === "hold") params.set("status", "hold,rejected");
+  else if (state.queue.filter !== "all") params.set("status", state.queue.filter);
+  return params;
+}
+
+async function loadRegisterQueue({ silent = false } = {}) {
+  const queue = state.queue;
+  if (!silent) {
+    queue.loading = true;
+    queue.error = "";
+    renderRegisterQueue();
+  }
+  try {
+    const response = await fetch("/api/register-queue?" + queueQueryParams(), {
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok)
+      throw new Error(data.error || "등록 대기열을 불러오지 못했습니다.");
+    queue.items = Array.isArray(data.items) ? data.items : [];
+    if (data.counts) queue.counts = { ...queue.counts, ...data.counts };
+    queue.loaded = true;
+    queue.error = "";
+  } catch (error) {
+    if (error.name !== "AbortError")
+      queue.error = error.message || "등록 대기열을 불러오지 못했습니다.";
+    queue.loaded = true;
+  } finally {
+    queue.loading = false;
+    renderQueueBadge();
+    if (state.view === "registerqueue") renderRegisterQueue();
+  }
+}
+
+function queueFilterCount(id) {
+  const counts = state.queue.counts || {};
+  if (id === "all") return counts.total ?? 0;
+  if (id === "hold") return (counts.hold ?? 0) + (counts.rejected ?? 0);
+  return counts[id] ?? 0;
+}
+
+function renderQueueChips() {
+  const box = $("queueChips");
+  if (!box) return;
+  box.innerHTML = QUEUE_FILTERS.map((filter) => {
+    const active = state.queue.filter === filter.id;
+    return `<button type="button" class="trend-chip queue-chip ${active ? "active" : ""}" data-queue-filter="${filter.id}" aria-pressed="${active}">${esc(filter.label)} <span class="queue-chip-count">${queueFilterCount(filter.id)}</span></button>`;
+  }).join("");
+}
+
+function queueApprovalText(item) {
+  const lines = [
+    "[피클 승인 요청 · 등록 대기열]",
+    "- 큐 ID: " + item.id,
+    "- 상품명: " + (item.displayTitle || item.title),
+    "- 소싱처: " + (QUEUE_SOURCE_NAMES[item.source] || item.source) + " · 상품코드 " + item.itemNo,
+    "- 공급가: " + money(item.wholesalePrice) + (item.shippingFee === null ? " (배송비 미확인)" : " + 배송 " + money(item.shippingFee)),
+    "- 권장 판매가: " + (item.recommendedPrice === null ? "확인 필요" : money(item.recommendedPrice)) + " / 예상 이익 " + (item.expectedProfit === null ? "확인 필요" : (item.expectedProfit >= 0 ? "+" : "") + money(item.expectedProfit)),
+    "- 최소주문: " + (item.minOrder === null ? "확인 필요" : item.minOrder + "개") + " / 재고: " + (item.stock === null ? "확인 필요" : item.stock + "개"),
+  ];
+  if (item.originTag === "trending")
+    lines.push("- 급등: " + (item.trendScope || "급등 상품") + (item.trendRank ? " #" + item.trendRank : ""));
+  if (item.warnings?.length) lines.push("- 확인 필요: " + item.warnings.join(", "));
+  lines.push("- 원문: " + item.sourceUrl);
+  lines.push("이 상품을 승인 카드로 상정해줘. 승인 전에는 WING에 등록하지 마.");
+  return lines.join("\n");
+}
+
+function renderQueueCard(item) {
+  const id = esc(item.id);
+  const sourceName = esc(QUEUE_SOURCE_NAMES[item.source] || item.source);
+  const title = esc(item.displayTitle || item.title);
+  const status = item.status;
+  const trend =
+    item.originTag === "trending"
+      ? `<span class="queue-badge trend">${icon("flame")}급등${item.trendRank ? ` #${item.trendRank}` : ""}</span>${item.trendScope ? `<span class="queue-badge trend-scope">${esc(item.trendScope)}</span>` : ""}`
+      : "";
+  const warnings = (item.warnings || [])
+    .map((warning) => `<span class="queue-badge warn">⚠ ${esc(warning)}</span>`)
+    .join("");
+  const thumbUrl = safeExternalUrl(item.imageUrl);
+  const thumb = thumbUrl
+    ? `<img class="queue-thumb" src="${esc(thumbUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
+    : `<span class="queue-thumb queue-thumb-empty">${icon("box")}</span>`;
+  const buttons = [];
+  if (status === "queued" || status === "approved") {
+    buttons.push(
+      `<button class="button button-secondary button-small" data-action="queue-hold" data-id="${id}">보류</button>`,
+      `<button class="button button-secondary button-small" data-action="queue-cancel" data-id="${id}">취소</button>`,
+    );
+  } else if (status === "hold") {
+    buttons.push(
+      `<button class="button button-secondary button-small" data-action="queue-requeue" data-id="${id}">대기로</button>`,
+      `<button class="button button-secondary button-small" data-action="queue-cancel" data-id="${id}">취소</button>`,
+    );
+  } else if (status === "rejected" || status === "cancelled") {
+    buttons.push(
+      `<button class="button button-secondary button-small" data-action="queue-requeue" data-id="${id}">대기로</button>`,
+    );
+  }
+  if (["queued", "cancelled", "rejected"].includes(status))
+    buttons.push(
+      `<button class="button button-quiet button-small queue-delete" data-action="queue-delete" data-id="${id}">${icon("trash")}삭제</button>`,
+    );
+  const wingRow =
+    status === "approved"
+      ? `<div class="queue-wing-row"><input type="text" inputmode="numeric" maxlength="40" data-wing-id-for="${id}" placeholder="WING 상품ID" aria-label="${title} WING 상품ID" /><button class="button button-primary button-small" data-action="queue-register" data-id="${id}">${icon("check")}등록완료 기록</button></div>`
+      : "";
+  const wingUrl = safeExternalUrl(item.wingUrl);
+  const wingInfo =
+    status === "registered"
+      ? `<p class="queue-wing-info">${icon("check")}WING 상품ID <strong>${esc(item.wingProductId || "-")}</strong>${wingUrl ? ` · <a href="${esc(wingUrl)}" target="_blank" rel="noopener noreferrer">WING에서 보기 ${icon("arrow-up-right")}</a>` : ""}</p>`
+      : "";
+  const profit =
+    item.expectedProfit === null
+      ? "확인 필요"
+      : (item.expectedProfit >= 0 ? "+" : "") + money(item.expectedProfit);
+  return `<article class="queue-card status-${esc(status)}" data-queue-id="${id}">
+    <div class="queue-card-head">${thumb}<div class="queue-card-main">
+      <div class="queue-badges"><span class="queue-badge source">${sourceName}</span><span class="queue-badge status ${esc(status)}">${esc(QUEUE_STATUS_LABELS[status] || status)}</span>${trend}${warnings}</div>
+      <h3 class="queue-title">${title}</h3>
+      <p class="queue-figures"><span>공급 ${money(item.wholesalePrice)}${item.shippingFee === null ? " (배송 미확인)" : " + 배송 " + money(item.shippingFee)}</span><span>권장가 <b>${item.recommendedPrice === null ? "확인 필요" : money(item.recommendedPrice)}</b></span><span>예상 이익 <b>${profit}</b></span></p>
+      <p class="queue-meta">코드 ${esc(item.itemNo)} · 최소 ${item.minOrder === null ? "확인 필요" : item.minOrder + "개"} · 재고 ${item.stock === null ? "확인 필요" : item.stock + "개"} · ${esc(kstShort(item.createdAt))} 담음</p>
+      ${item.note ? `<p class="queue-note">메모: ${esc(item.note)}</p>` : ""}
+    </div></div>
+    ${wingRow}${wingInfo}
+    <div class="queue-card-actions">
+      <button class="button button-primary button-small" data-action="queue-copy-request" data-id="${id}">${icon("sparkles")}피클 승인 요청 문구 복사</button>
+      ${buttons.join("")}
+      <a class="button button-secondary button-small" href="${esc(safeExternalUrl(item.sourceUrl) || "#")}" target="_blank" rel="noopener noreferrer">원문 ${icon("arrow-up-right")}</a>
+    </div>
+  </article>`;
+}
+
+function renderRegisterQueue() {
+  renderQueueChips();
+  const queue = state.queue;
+  const counts = queue.counts || {};
+  const meta = $("registerQueueMeta");
+  if (meta)
+    meta.innerHTML =
+      `<span>${icon("bag")}등록 대기열 <strong>${counts.total ?? 0}건</strong></span>` +
+      `<span class="meta-dot">·</span><span>대기 ${counts.queued ?? 0} · 보류 ${counts.hold ?? 0} · 승인 ${counts.approved ?? 0} · 등록완료 ${counts.registered ?? 0}</span>`;
+  const error = $("queueError");
+  if (error) {
+    error.hidden = !queue.error;
+    error.innerHTML = queue.error
+      ? esc(queue.error) + '<button data-action="queue-refresh">다시 시도</button>'
+      : "";
+  }
+  $("queueStatus").textContent = queue.loading
+    ? "등록 대기열을 불러오는 중입니다…"
+    : `${queue.items.length}건 표시 · 전체 ${counts.total ?? 0}건` +
+      (queue.filter === "trending" ? " · 🔥 급등 상품만" : "");
+  const list = $("queueList");
+  if (queue.loading && !queue.items.length) {
+    list.innerHTML =
+      '<div class="loading-state"><span class="spinner"></span>등록 대기열을 불러오고 있어요</div>';
+    return;
+  }
+  if (!queue.items.length) {
+    list.innerHTML =
+      queue.filter === "all"
+        ? `<div class="empty-state">${icon("bag")}<h2>등록 대기열이 비어 있어요</h2><p>급등 상품 카드나 상품 상세의 <strong>등록 대기열 담기</strong>를 누르면<br>여기에 차곡차곡 모여요.</p><button class="button button-primary" data-view="trending">${icon("flame")}급등 상품 보러 가기</button></div>`
+        : `<div class="empty-state">${icon("bag")}<h2>이 조건의 항목이 없어요</h2><p>다른 상태 필터를 골라보세요.</p><button class="button button-secondary" data-queue-filter="all">전체 보기</button></div>`;
+    return;
+  }
+  list.innerHTML = queue.items.map(renderQueueCard).join("");
+}
+
+function buildQueuePayload(product, overrides = {}) {
+  const risk = marginRisk(product);
+  const estimate = estimateProduct(product);
+  const fromTrending =
+    overrides.originTag === "trending" ||
+    Boolean(product.rank && product.rankScope) ||
+    state.view === "trending";
+  const itemNo = product.sku || String(product.id || "").replace(/^live-[a-z]+-/, "");
+  const wholesalePrice = overrides.wholesalePrice ?? product.wholesalePrice;
+  const shippingFee =
+    overrides.shippingFee !== undefined ? overrides.shippingFee : product.shippingFee;
+  return {
+    source: product.sourceId,
+    itemNo,
+    title: product.name,
+    displayTitle: (overrides.displayTitle || product.name).trim(),
+    wholesalePrice,
+    shippingFee,
+    returnFee: 10000,
+    recommendedPrice:
+      overrides.recommendedPrice !== undefined ? overrides.recommendedPrice : estimate?.salePrice ?? null,
+    expectedProfit:
+      overrides.expectedProfit !== undefined ? overrides.expectedProfit : estimate?.netProfit ?? null,
+    minOrder: product.minOrder ?? null,
+    stock: product.stock ?? null,
+    imageUrl: product.imageUrl || "",
+    sourceUrl: safeExternalUrl(product.url) || overrides.sourceUrl || "",
+    category: overrides.category || categoryName(product.categoryId) || "",
+    optionsSummary: overrides.optionsSummary || "",
+    originTag: fromTrending ? "trending" : overrides.originTag || "search",
+    trendScope: fromTrending ? product.rankScope || overrides.trendScope || null : null,
+    trendRank: fromTrending ? product.rank ?? null : null,
+    marketPrice: overrides.marketPrice !== undefined ? overrides.marketPrice : marketPriceOf(product),
+    isLoss: risk?.isLoss === true,
+    blockRegistration: risk?.isLoss === true,
+    warnings: overrides.warnings || [],
+    note: overrides.note || "",
+  };
+}
+
+function renderEnqueueState(id) {
+  if (state.view === "trending") renderTrending();
+  if (!id) return;
+  document.querySelectorAll('[data-action="enqueue"]').forEach((button) => {
+    if (button.dataset.id === id) button.disabled = state.queue.adding.has(id);
+  });
+}
+
+async function submitEnqueue(payload, busyId = "") {
+  const key = busyId || payload.itemNo;
+  state.queue.adding.add(key);
+  renderEnqueueState(busyId);
+  try {
+    const response = await fetch("/api/register-queue", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 409) {
+      toast("이미 대기열에 있는 상품이에요. 등록 큐 탭에서 확인하세요.");
+      await loadRegisterQueue({ silent: true });
+      return { ok: false, reason: "duplicate" };
+    }
+    if (!response.ok || !data.ok) {
+      toast(data.error || "등록 대기열에 담지 못했어요.");
+      return { ok: false, reason: data.code || "error" };
+    }
+    const item = data.item;
+    // 배지 카운트는 서버 재조회를 기다리지 않고 바로 올린다(서버 응답이 곧 진실).
+    const counts = state.queue.counts;
+    counts.total = (counts.total ?? 0) + 1;
+    if (Object.hasOwn(counts, item.status)) counts[item.status] = (counts[item.status] ?? 0) + 1;
+    if (item.originTag === "trending") counts.trending = (counts.trending ?? 0) + 1;
+    if (["queued", "hold", "approved"].includes(item.status))
+      counts.pending = (counts.pending ?? 0) + 1;
+    renderQueueBadge();
+    const warningNote = item.warnings?.length
+      ? ` 확인 필요: ${item.warnings.join(" · ")}`
+      : "";
+    toast(
+      item.status === "hold"
+        ? `등록 큐에 담았어요(보류).${warningNote}`
+        : `등록 큐에 담았어요.${warningNote}`,
+    );
+    await loadRegisterQueue({ silent: true });
+    return { ok: true, item };
+  } catch (error) {
+    toast(error.message || "등록 대기열에 담지 못했어요.");
+    return { ok: false, reason: "network" };
+  } finally {
+    state.queue.adding.delete(key);
+    renderEnqueueState(busyId);
+    if (state.view === "registerqueue") renderRegisterQueue();
+  }
+}
+
+async function enqueueProduct(id) {
+  const product = findProduct(id);
+  if (!product) return toast("상품을 찾을 수 없어요.");
+  if (!QUEUE_SOURCES.includes(product.sourceId))
+    return toast("도매꾹·도매매·오너클랜·도매의신 상품만 등록 대기열에 담을 수 있어요.");
+  if (product.dataKind !== "live")
+    return toast("실시간 소싱 상품만 등록 대기열에 담을 수 있어요.");
+  const risk = marginRisk(product);
+  if (risk?.isLoss) {
+    toast(
+      `역마진 상품이라 등록 대기열에 담을 수 없어요. 쿠팡 최저가 ${money(risk.marketPrice)} - 100원에서 순마진 ${money(risk.netProfit)}입니다.`,
+    );
+    return;
+  }
+  if (!safeExternalUrl(product.url))
+    return toast("상품 원문 URL이 없어 등록 대기열에 담을 수 없어요.");
+  if (!(Number(product.wholesalePrice) > 0))
+    return toast("공급가가 확인되지 않아 등록 대기열에 담을 수 없어요.");
+  await submitEnqueue(buildQueuePayload(product), id);
+}
+
+async function enqueueActiveProduct() {
+  if (!$("editName").reportValidity() || !$("editName").value.trim()) return;
+  if (blockLossRegistration()) return;
+  let estimate;
+  try {
+    estimate = getMargin();
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  flushDraft();
+  const draft = state.drafts.get(state.activeProduct),
+    product = state.selected.get(state.activeProduct);
+  if (!product) return toast("판매 후보를 먼저 선택해주세요.");
+  if (!QUEUE_SOURCES.includes(product.sourceId))
+    return toast("도매꾹·도매매·오너클랜·도매의신 상품만 등록 대기열에 담을 수 있어요.");
+  if (product.dataKind !== "live")
+    return toast("실시간 소싱 상품만 등록 대기열에 담을 수 있어요.");
+  if (!safeExternalUrl(product.url))
+    return toast("상품 원문 URL이 없어 등록 대기열에 담을 수 없어요.");
+  const risk = activeMarginRisk();
+  if (risk?.isLoss) return toast("역마진 상품이라 등록 대기열에 담을 수 없어요.");
+  const detail = state.detail && state.detail.no === product.sku ? state.detail : null;
+  const optionsSummary = (detail?.options || [])
+    .map(
+      (option) =>
+        `${option.name || "옵션"}: ${(option.values || []).slice(0, 8).join(",")}`,
+    )
+    .join(" / ")
+    .slice(0, 300);
+  const payload = buildQueuePayload(product, {
+    wholesalePrice: Number(draft.price),
+    shippingFee: draft.shipping === "" ? null : Number(draft.shipping),
+    displayTitle: (draft.seoName || draft.name || product.name).trim(),
+    recommendedPrice: estimate.salePrice,
+    expectedProfit: estimate.netProfit,
+    marketPrice: risk?.marketPrice ?? null,
+    category: categoryName(product.categoryId),
+    optionsSummary,
+  });
+  await submitEnqueue(payload, state.activeProduct);
+}
+
+async function queueAction(id, body, successMessage) {
+  try {
+    const response = await fetch("/api/register-queue/" + encodeURIComponent(id), {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) {
+      toast(data.error || "등록 큐 상태를 바꾸지 못했어요.");
+      return null;
+    }
+    toast(successMessage || "등록 큐 상태를 바꿨어요.");
+    await loadRegisterQueue({ silent: true });
+    return data.item;
+  } catch (error) {
+    toast(error.message || "등록 큐 상태를 바꾸지 못했어요.");
+    return null;
+  }
+}
+
+async function deleteQueueItem(id) {
+  if (!confirm("이 항목을 등록 대기열에서 삭제할까요?")) return;
+  try {
+    const response = await fetch("/api/register-queue/" + encodeURIComponent(id), {
+      method: "DELETE",
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) return toast(data.error || "삭제하지 못했어요.");
+    toast("등록 큐에서 삭제했어요.");
+    await loadRegisterQueue({ silent: true });
+  } catch (error) {
+    toast(error.message || "삭제하지 못했어요.");
+  }
+}
+
+async function copyQueueApproval(id) {
+  const item = state.queue.items.find((entry) => entry.id === id);
+  if (!item) return toast("항목을 찾을 수 없어요. 새로 고침 후 다시 시도해주세요.");
+  try {
+    await navigator.clipboard.writeText(queueApprovalText(item));
+    toast("피클 승인 요청 문구를 복사했어요. 피클 대화창에 붙여넣으세요.");
+  } catch {
+    toast("복사 권한을 사용할 수 없습니다.");
   }
 }
 
@@ -2286,11 +2743,17 @@ function exportSelection() {
 // One delegated handler keeps generated cards free of inline JavaScript.
 document.addEventListener("click", (event) => {
   const target = event.target.closest(
-    "[data-action], [data-view], [data-query], [data-close], [data-page], [data-category], [data-keyword], [data-filter-clear], [data-trend-source]",
+    "[data-action], [data-view], [data-query], [data-close], [data-page], [data-category], [data-keyword], [data-filter-clear], [data-trend-source], [data-queue-filter]",
   );
   if (!target || target.disabled) return;
   if (target.dataset.view) {
     setView(target.dataset.view);
+    return;
+  }
+  if (target.dataset.queueFilter) {
+    state.queue.filter = target.dataset.queueFilter;
+    renderRegisterQueue();
+    loadRegisterQueue();
     return;
   }
   if (target.dataset.trendSource) {
@@ -2395,6 +2858,42 @@ document.addEventListener("click", (event) => {
     case "trend-queue":
       loadTrendQueue();
       break;
+    case "enqueue":
+      enqueueProduct(id);
+      break;
+    case "queue-refresh":
+      loadRegisterQueue();
+      break;
+    case "queue-hold":
+      queueAction(id, { status: "hold" }, "보류로 옮겼어요. 확인 후 다시 승인 요청하세요.");
+      break;
+    case "queue-requeue":
+      queueAction(id, { status: "queued" }, "대기 상태로 되돌렸어요.");
+      break;
+    case "queue-cancel":
+      queueAction(id, { status: "cancelled" }, "등록 큐에서 취소했어요.");
+      break;
+    case "queue-delete":
+      deleteQueueItem(id);
+      break;
+    case "queue-copy-request":
+      copyQueueApproval(id);
+      break;
+    case "queue-register": {
+      const input = document.querySelector(`[data-wing-id-for="${CSS.escape(id)}"]`);
+      const wingId = (input?.value || "").trim();
+      if (!wingId) {
+        toast("WING 상품ID를 입력하면 등록완료로 기록할 수 있어요.");
+        input?.focus();
+        break;
+      }
+      queueAction(
+        id,
+        { status: "registered", wingProductId: wingId },
+        "등록완료로 기록했어요.",
+      );
+      break;
+    }
     case "agents-refresh":
       loadAgents(true);
       break;
@@ -2668,6 +3167,7 @@ $("prepareForm").addEventListener("input", (event) => {
 $("generateSeo").addEventListener("click", generateSeo);
 $("copyDraft").addEventListener("click", copyDraft);
 $("copyForPickle")?.addEventListener("click", copyForPickle);
+$("enqueueRegisterQueue")?.addEventListener("click", enqueueActiveProduct);
 $("registerWing")?.addEventListener("click", registerToWing);
 $("downloadWingPayload")?.addEventListener("click", downloadWingPayload);
 $("downloadTemplate").addEventListener("click", () =>
@@ -3807,6 +4307,7 @@ $("monitorRunAllBtn")?.addEventListener("click", async () => {
 renderSources();
 renderBadges();
 setView(state.view, true);
+loadRegisterQueue({ silent: true });
 loadMeta().then(() => {
   if (state.mode === "live" && state.view === "discover") {
     if (!state.query) {

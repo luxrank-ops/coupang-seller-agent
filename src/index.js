@@ -37,6 +37,13 @@ import {
 } from "./wing.js";
 import { analyzeProductUrl, analyzeProductUrls } from "./urlAnalyzer.js";
 import { checkMonitoredProducts } from "./monitor.js";
+import {
+  handleRegisterQueue,
+  RegisterQueueDurableObject,
+} from "./registerQueue.js";
+
+// Durable Object 클래스는 워커 엔트리에서 export 해야 바인딩된다.
+export { RegisterQueueDurableObject };
 
 const jsonHeaders = {
   "Content-Type": "application/json; charset=utf-8",
@@ -175,6 +182,13 @@ export default {
         ? env.ASSETS.fetch(request)
         : new Response("Not found", { status: 404 });
     try {
+      // 등록 대기열: 목록 GET, 담기 POST, 상태 변경 PATCH, 삭제 DELETE (/api/register-queue[/:id])
+      if (
+        url.pathname === "/api/register-queue" ||
+        url.pathname.startsWith("/api/register-queue/")
+      )
+        return await handleRegisterQueue(request, env, url);
+
       const routeMethods = {
         "/api/health": "GET",
         "/api/catalog": "GET",

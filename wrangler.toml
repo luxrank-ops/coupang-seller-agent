@@ -2,6 +2,16 @@ name = "coupang-seller-agent"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
 
+# 등록 대기열(register-queue) 영속 저장소 — Durable Object(SQLite-backed) 단일 인스턴스
+# KV는 결국 일관성 때문에 담자마자 목록이 늦게 보여서, 쓰기 직후 읽기가 보장되는 DO를 쓴다.
+[[durable_objects.bindings]]
+name = "REGISTER_QUEUE_DO"
+class_name = "RegisterQueueDurableObject"
+
+[[migrations]]
+tag = "v1-register-queue"
+new_sqlite_classes = ["RegisterQueueDurableObject"]
+
 [assets]
 directory = "./public"
 binding = "ASSETS"
@@ -30,3 +40,5 @@ DOMESIN_MEMBER_ID = "hakdory75"
 # npx wrangler secret put WING_SECRET_KEY
 # npx wrangler secret put GEMINI_API_KEY
 # npx wrangler secret put OPENAI_API_KEY
+# 선택: 등록 대기열 변경(POST/PATCH/DELETE)에 토큰을 요구하려면 설정한다. 미설정이면 앱 UI가 바로 동작한다.
+# npx wrangler secret put REGISTER_QUEUE_TOKEN
