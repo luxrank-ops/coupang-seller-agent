@@ -84,7 +84,7 @@ export const TREND_EXTRA_BRANDS = [
  * 상품 키워드와 겹치지 않도록 ‘사건·인물·서비스’ 단어만 둔다.
  */
 export const NON_SHOPPING_PATTERN =
-  /(배편|여행|숙소|호텔|리조트|펜션|상품권|기프트카드|연극|뮤지컬|공연|티켓|케이크|꽃다발|화환|팝콘|리스|렌트|보험|대출|환전|유심|이심|항공|온천|돌반지|상조|야구|축구|배구|농구|선거|주식|코인|비트코인|환율|날씨|속보|정치|대통령|의원|장관|법원|검찰|경찰|구속|재판|수사|선수|감독|이적|우승|결승|열애|결혼|이혼|사망|별세|컴백|앨범|콘서트|드라마|영화|예능|시청률|아이돌|배우|가수|전자담배|담배|주류|와인|맥주|소주)/i;
+  /(배편|여행(?!용|가방|파우치)|숙소|호텔|리조트|펜션|상품권|기프트카드|연극|뮤지컬|공연|티켓|케이크|꽃다발|화환|팝콘|(?:^|\s)리스(?:$|\s)|(?:자동차|차량|장기)\s*리스|렌트|보험|대출|환전|유심|이심|항공|온천|돌반지|상조|야구|축구|배구|농구|선거|주식|코인|비트코인|환율|날씨|속보|정치|대통령|의원|장관|법원|검찰|경찰|구속|재판|수사|선수|감독|이적|우승|결승|열애|결혼|이혼|사망|별세|컴백|앨범|콘서트|드라마|영화|예능|시청률|아이돌|배우|가수|전자담배|담배|주류|와인(?!잔|오프너)|맥주(?!컵|잔)|소주(?!잔))/i;
 
 /** Google 트렌드 급상승 검색어 중 ‘판매 가능한 상품 키워드’로 볼 수 있는 단어. */
 export const SHOPPING_TERM_PATTERN =
@@ -862,11 +862,13 @@ export async function getSnsTrends(env = {}, url, options = {}) {
   if (!data) {
     data = await computeSnsTrends(env, options);
     hit = refresh ? "refresh" : "miss";
+    // 수집이 비었으면(일시 장애) 6시간 캐시하지 않고 1분만 보관해 곧 다시 시도한다.
+    const good = Array.isArray(data?.items) && data.items.length > 0;
     trendMemory.set(memKey, {
-      expiresAt: Date.now() + SNS_CACHE_SECONDS * 1000,
+      expiresAt: Date.now() + (good ? SNS_CACHE_SECONDS : 60) * 1000,
       data,
     });
-    if (cache) {
+    if (cache && good) {
       try {
         const cacheResponse = new Response(JSON.stringify(data), {
           headers: {

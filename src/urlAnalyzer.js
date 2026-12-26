@@ -29,6 +29,57 @@ const PRIVATE_HOST_PATTERNS = [
   /\.internal$/i,
 ];
 
+/** 10진수·16진수 IPv4 표기(예: 2130706433, 0x7f000001)와 IPv4-mapped IPv6도 내부 주소로 본다. */
+function isObfuscatedInternalHost(host) {
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return true;
+  if (/^\[?::ffff:/i.test(host)) return true;
+  if (/^(0|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./.test(host)) return true;
+  return false;
+}
+
+const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
+
+/** redirect:"manual"로 받아 Location을 매번 validateProductUrl로 재검증한다. */
+export async function fetchWithSafeRedirects(fetcher, url, init = {}, maxHops = 3) {
+  let current = url;
+  for (let hop = 0; hop <= maxHops; hop += 1) {
+    const response = await fetcher(current, { ...init, redirect: "manual" });
+    if (!REDIRECT_CODES.has(response.status)) return response;
+    const location = response.headers?.get?.("Location");
+    if (!location) return response;
+    current = validateProductUrl(new URL(location, current).toString());
+  }
+  throw new SourcingError("리다이렉트가 너무 많습니다.", 400);
+}
+
+/** 응답 본문을 maxBytes까지만 읽는다(대용량 응답으로 메모리 고갈 방지). */
+export async function readBoundedText(response, maxBytes = MAX_HTML_BYTES) {
+  if (!response.body?.getReader) return (await response.text()).slice(0, maxBytes);
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (total < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  try {
+    await reader.cancel();
+  } catch {
+    /* 이미 닫힘 */
+  }
+  const merged = new Uint8Array(Math.min(total, maxBytes));
+  let offset = 0;
+  for (const chunk of chunks) {
+    const part = chunk.subarray(0, Math.min(chunk.byteLength, merged.length - offset));
+    merged.set(part, offset);
+    offset += part.byteLength;
+    if (offset >= merged.length) break;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 export function validateProductUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed)
@@ -47,7 +98,9 @@ export function validateProductUrl(rawUrl) {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
     throw new SourcingError("http:// 또는 https:// 주소만 지원합니다.", 400);
   const host = parsed.hostname.toLowerCase();
-  if (!host || PRIVATE_HOST_PATTERNS.some((re) => re.test(host)))
+  if (parsed.username || parsed.password)
+    throw new SourcingError("계정 정보가 들어간 URL은 분석할 수 없습니다.", 400);
+  if (!host || PRIVATE_HOST_PATTERNS.some((re) => re.test(host)) || isObfuscatedInternalHost(host))
     throw new SourcingError("내부 네트워크 주소는 분석할 수 없습니다.", 400);
   return parsed.toString();
 }
@@ -400,13 +453,13 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-      const response = await fetcher(normalizedUrl, {
+      // 리다이렉트는 직접 따라가며 매 단계 주소를 다시 검증한다(내부망 우회 방지, 최대 3회).
+      const response = await fetchWithSafeRedirects(fetcher, normalizedUrl, {
         method: "GET",
-        redirect: "follow",
         signal: controller.signal,
         headers: {
           "User-Agent":
-            "Mozilla/5.0 (compatible; CoupangSellerAgent/1.1; +https://github.com/luxrank-ops/coupang-seller-agent)",
+            "Mozilla/5.0 (compatible; CoupangSellerAgent/2.0; +https://github.com/luxrank-ops/coupang-seller-agent)",
           Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
           "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.5",
         },
@@ -414,7 +467,7 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
       if (!response.ok) {
         fetchWarning = `상품 페이지 응답 오류(HTTP ${response.status}). 아래 입력칸에서 상품명·공급가를 직접 보완해 마진 분석과 등록을 진행할 수 있습니다.`;
       } else {
-        const html = await response.text();
+        const html = await readBoundedText(response, MAX_HTML_BYTES);
         const meta = parseHtmlProductMeta(html, normalizedUrl);
         extracted = {
           ...extracted,
@@ -513,7 +566,11 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
         ? Math.round(Number(opt.addPrice))
         : 0;
       const optWholesale =
-        Number.isFinite(Number(opt?.wholesalePrice)) && Number(opt.wholesalePrice) >= 0
+        opt?.wholesalePrice !== null &&
+        opt?.wholesalePrice !== undefined &&
+        String(opt.wholesalePrice).trim() !== "" &&
+        Number.isFinite(Number(opt.wholesalePrice)) &&
+        Number(opt.wholesalePrice) >= 0
           ? Math.round(Number(opt.wholesalePrice))
           : wholesalePrice !== null
             ? Math.max(0, wholesalePrice + addPrice)

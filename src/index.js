@@ -1,3 +1,4 @@
+import { validate, ComplianceBody, ListingPackBody, WingReportBody, RegisterProductBody } from "./schemas.js";
 import { SOURCES, KEYWORDS } from "../public/lib/sources.js";
 import {
   assessResaleMargin,
@@ -42,6 +43,30 @@ import {
   RegisterQueueDurableObject,
 } from "./registerQueue.js";
 import { getSnsMatch, getSnsTrends } from "./snsTrends.js";
+import {
+  authMode,
+  checkAccess,
+  clientKey,
+  PROTECTED_ROUTES,
+  rateLimit,
+  RATE_LIMITS,
+} from "./auth.js";
+import { aiProviders, generateListingPack } from "./ai.js";
+import {
+  getDailyActions,
+  listWingJobs,
+  reportWingJob,
+  runAutopilot,
+} from "./autopilot.js";
+import {
+  calculateUnitEconomics,
+  feeRateForCategory,
+  recommendPrice,
+  salesNeededForGoal,
+  suggestBundles,
+} from "../public/lib/profit.js";
+import { checkListingCompliance, sanitizeTitle } from "../public/lib/compliance.js";
+import { rankSuppliers } from "../public/lib/opportunity.js";
 
 // Durable Object 클래스는 워커 엔트리에서 export 해야 바인딩된다.
 export { RegisterQueueDurableObject };
@@ -104,8 +129,105 @@ function integrations(env) {
     ownerclan: ownerclanConfigured(env),
     wing: wingConfigured(env),
     seo: Boolean(
-      env.LLM_PROVIDER === "openai" ? env.OPENAI_API_KEY : env.GEMINI_API_KEY,
+      env.LLM_PROVIDER === "openai"
+        ? env.OPENAI_API_KEY
+        : env.LLM_PROVIDER === "arena"
+          ? env.ARENA_API_KEY
+          : env.GEMINI_API_KEY,
     ),
+    ai: aiProviders(env),
+    auth: authMode(env),
+  };
+}
+
+/** 단위 손익 시뮬레이션 입력을 쿼리/본문에서 읽는다. */
+function profitInput(source = {}) {
+  const pick = (key) => (source[key] === undefined ? undefined : source[key]);
+  const feeRate =
+    pick("coupangFeeRate") !== undefined && pick("coupangFeeRate") !== ""
+      ? pick("coupangFeeRate")
+      : feeRateForCategory(pick("category") || pick("name") || "");
+  return {
+    salePrice: pick("salePrice"),
+    wholesalePrice: pick("wholesalePrice"),
+    shippingFee: pick("shippingFee") ?? 0,
+    packagingCost: pick("packagingCost") ?? 0,
+    coupangFeeRate: feeRate,
+    adRate: pick("adRate") ?? 0,
+    returnRate: pick("returnRate") ?? 0,
+    returnCost: pick("returnCost") ?? 0,
+    vatMode: pick("vatMode"),
+    purchaseHasInvoice: pick("purchaseHasInvoice") === false || pick("purchaseHasInvoice") === "false" ? false : true,
+    competitorPrice: pick("competitorPrice") ?? pick("marketPrice"),
+    minMarginRate: pick("minMarginRate"),
+    targetMarginRate: pick("targetMarginRate"),
+  };
+}
+
+function simulateProfit(source = {}) {
+  const input = profitInput(source);
+  const economics =
+    input.salePrice !== undefined && input.salePrice !== ""
+      ? calculateUnitEconomics(input)
+      : null;
+  const recommendation = recommendPrice(input);
+  const bundles = suggestBundles({ ...input, targetMarginRate: input.targetMarginRate ?? 20 });
+  const unitProfit = economics?.netProfit ?? recommendation.economics?.netProfit;
+  return {
+    ok: true,
+    input: { ...input, coupangFeeRate: Number(input.coupangFeeRate) },
+    economics,
+    recommendation,
+    bundles,
+    goal: source.monthlyGoal ? salesNeededForGoal(unitProfit, source.monthlyGoal) : null,
+    note: "추정치입니다. 수수료율은 WING 카테고리 화면, 부가세는 세무 신고 기준으로 최종 확인하세요.",
+  };
+}
+
+async function supplierCompare(env, url) {
+  const q = (url.searchParams.get("q") || "").trim();
+  if (q.length < 2 || q.length > 100)
+    throw new SourcingError("검색어는 2~100자로 입력해주세요.", 400);
+  const params = new URLSearchParams({ q, pageSize: "30" });
+  const tasks = [];
+  if (env.DOMEGGOOK_API_KEY) {
+    tasks.push(["domeggook", searchDomeggook(env, params)]);
+    tasks.push(["domemae", searchDomemae(env, params)]);
+  }
+  if (env.DOMESIN_API_KEY) tasks.push(["domesin", searchDomesin(env, params)]);
+  const settled = await Promise.allSettled(tasks.map(([, p]) => p));
+  const candidates = [];
+  const sources = {};
+  settled.forEach((r, i) => {
+    const id = tasks[i][0];
+    sources[id] = r.status === "fulfilled" ? (r.value.products || []).length : "error";
+    if (r.status === "fulfilled") candidates.push(...(r.value.products || []));
+  });
+  const reference = {
+    name: url.searchParams.get("name") || q,
+    wholesalePrice: url.searchParams.get("wholesalePrice"),
+    shippingFee: url.searchParams.get("shippingFee"),
+  };
+  const ranked = rankSuppliers(reference, candidates).slice(0, 15).map((c) => ({
+    name: c.name,
+    sourceName: c.sourceName,
+    sourceId: c.sourceId,
+    url: c.url,
+    imageUrl: c.imageUrl,
+    wholesalePrice: c.wholesalePrice,
+    shippingFee: c.shippingFee,
+    landedCost: c.landedCost,
+    minOrder: c.minOrder,
+    similarity: c.similarity,
+    savingVsReference: c.savingVsReference,
+  }));
+  return {
+    ok: true,
+    query: q,
+    sources,
+    count: ranked.length,
+    results: ranked,
+    note: "이름·규격 유사도로 고른 후보입니다. 함량·정수·구성은 상세페이지에서 반드시 대조하세요.",
   };
 }
 
@@ -176,6 +298,16 @@ async function searchLive(env, url, ctx) {
 }
 
 export default {
+  // Cron(wrangler.toml [triggers]): 등록 대기열 상품의 공급사 품절·가격을 자동 점검한다.
+  async scheduled(controller, env = {}, ctx = {}) {
+    const job = runAutopilot(env, { ctx }).catch((error) => ({
+      ok: false,
+      error: String(error?.message || error),
+    }));
+    if (ctx?.waitUntil) ctx.waitUntil(job);
+    return job;
+  },
+
   async fetch(request, env = {}, ctx = {}) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/"))
@@ -210,6 +342,14 @@ export default {
         "/api/monitor/check": "POST",
         "/api/generate-seo": "POST",
         "/api/register-product": "POST",
+        "/api/profit/simulate": "MULTI",
+        "/api/compliance/check": "POST",
+        "/api/ai/listing-pack": "POST",
+        "/api/supplier-compare": "GET",
+        "/api/daily-actions": "GET",
+        "/api/autopilot/run": "POST",
+        "/api/wing-bridge/jobs": "GET",
+        "/api/wing-bridge/report": "POST",
       };
       const method = routeMethods[url.pathname];
       if (!method)
@@ -223,6 +363,27 @@ export default {
         return json({ ok: false, error: `${method} 요청만 지원합니다.` }, 405, {
           Allow: method,
         });
+      }
+
+      // 접근 제어: 비용·쓰기 API는 토큰 설정 시 보호, 실제 등록·WING 브리지는 항상 토큰 필요.
+      const failClosed =
+        url.pathname === "/api/register-product" ||
+        url.pathname.startsWith("/api/wing-bridge/") ||
+        url.pathname === "/api/autopilot/run";
+      if (failClosed || PROTECTED_ROUTES.has(url.pathname)) {
+        const access = await checkAccess(request, env, { failClosed });
+        if (!access.ok)
+          return json({ ok: false, error: access.error, code: access.code }, access.status);
+      }
+      const limit = RATE_LIMITS[url.pathname];
+      if (limit) {
+        const verdict = rateLimit(url.pathname + "|" + clientKey(request), limit);
+        if (!verdict.ok)
+          return json(
+            { ok: false, error: "요청이 너무 잦습니다. 잠시 후 다시 시도해주세요.", code: "RATE_LIMITED" },
+            429,
+            { "Retry-After": String(verdict.retryAfter) },
+          );
       }
 
       if (url.pathname === "/api/health") {
@@ -241,8 +402,62 @@ export default {
           domesin,
           ownerclan,
           wing: { ...wing, ...wingNotes(env) },
+          version: "2.1.0",
+          warnings:
+            authMode(env) === "open"
+              ? ["APP_ADMIN_TOKEN 미설정: AI·URL 분석 등 비용 API가 공개 상태입니다."]
+              : [],
         });
       }
+
+      if (url.pathname === "/api/profit/simulate") {
+        const source =
+          request.method === "POST" ? await readJson(request) : Object.fromEntries(url.searchParams);
+        return json(simulateProfit(source));
+      }
+
+      if (url.pathname === "/api/compliance/check") {
+        const checked = validate(ComplianceBody, await readJson(request));
+        if (!checked.ok) return json(checked, 400);
+        const body = checked.data;
+        const result = checkListingCompliance({
+          title: String(body.title || "").slice(0, 300),
+          tags: Array.isArray(body.tags) ? body.tags.slice(0, 40).map(String) : [],
+          description: String(body.description || "").slice(0, 8000),
+          category: String(body.category || "").slice(0, 100),
+        });
+        return json({ ok: true, ...result, sanitizedTitle: sanitizeTitle(body.title || "") });
+      }
+
+      if (url.pathname === "/api/ai/listing-pack") {
+        const checked = validate(ListingPackBody, await readJson(request));
+        if (!checked.ok) return json(checked, 400);
+        return json(await generateListingPack(checked.data, env));
+      }
+
+      if (url.pathname === "/api/supplier-compare") {
+        return json(await supplierCompare(env, url));
+      }
+
+      if (url.pathname === "/api/daily-actions") {
+        return json(await getDailyActions(env));
+      }
+
+      if (url.pathname === "/api/autopilot/run") {
+        return json(await runAutopilot(env, { ctx, origin: url.origin }));
+      }
+
+      if (url.pathname === "/api/wing-bridge/jobs") {
+        return json(await listWingJobs(env));
+      }
+
+      if (url.pathname === "/api/wing-bridge/report") {
+        const checked = validate(WingReportBody, await readJson(request));
+        if (!checked.ok) return json(checked, 400);
+        const result = await reportWingJob(env, checked.data);
+        return json(result, result.ok ? 200 : result.status || 400);
+      }
+
 
       if (url.pathname === "/api/catalog")
         return json({
@@ -437,6 +652,8 @@ export default {
 
       if (url.pathname === "/api/register-product") {
         const body = await readJson(request);
+        const checked = validate(RegisterProductBody, body);
+        if (!checked.ok) return json(checked, 400);
         // 쿠팡 최저가가 함께 전달되면 등록 직전에 역마진을 한 번 더 막는다.
         const guard = assessResaleMargin({
           wholesalePrice: body.wholesalePrice,
@@ -455,6 +672,39 @@ export default {
                 "원입니다.",
               code: "LOSS_BLOCKED",
               detail: { code: "LOSS_BLOCKED", ...guard },
+            },
+            422,
+          );
+        // 실제 판매가 기준(부가세·수수료 부가세 포함) 손익을 한 번 더 확인한다.
+        const actual = calculateUnitEconomics({
+          salePrice: body.salePrice,
+          wholesalePrice: body.wholesalePrice,
+          // 배송비 미상은 점검 로직과 같게 3,000원으로 본다(0원으로 보면 적자를 놓침).
+          shippingFee:
+            body.shippingFee === undefined || body.shippingFee === null || body.shippingFee === ""
+              ? 3000
+              : body.shippingFee,
+          coupangFeeRate:
+            body.coupangFeeRate ?? feeRateForCategory(body.category || body.name || ""),
+        });
+        // fail-closed: 공급가가 숫자가 아니거나 손익을 계산할 수 없으면 등록하지 않는다.
+        if (!(Number(body.wholesalePrice) > 0) || !actual)
+          return json(
+            { ok: false, code: "MARGIN_UNKNOWN", error: "공급가·판매가를 확인해야 등록할 수 있습니다(손익 계산 불가)." },
+            422,
+          );
+        if (actual && actual.netProfit <= 0)
+          return json(
+            {
+              ok: false,
+              code: "LOSS_BLOCKED",
+              error:
+                "판매가 " +
+                actual.salePrice.toLocaleString("ko-KR") +
+                "원 기준 부가세 포함 순이익이 " +
+                actual.netProfit.toLocaleString("ko-KR") +
+                "원이라 등록을 차단했습니다.",
+              detail: { code: "LOSS_BLOCKED", ...actual },
             },
             422,
           );

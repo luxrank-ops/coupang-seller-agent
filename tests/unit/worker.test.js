@@ -2,8 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../../src/index.js";
 
-const request = (path, init, env) =>
-  worker.fetch(new Request("https://app.example" + path, init), env || {});
+// 실제 등록(/api/register-product)은 관리자 토큰이 필수라 테스트에서 토큰을 함께 넣는다.
+const TEST_TOKEN = "test-admin-token";
+const request = (path, init, env) => {
+  if (path !== "/api/register-product")
+    return worker.fetch(new Request("https://app.example" + path, init), env || {});
+  const headers = new Headers(init?.headers || {});
+  headers.set("X-App-Token", TEST_TOKEN);
+  return worker.fetch(
+    new Request("https://app.example" + path, { ...init, headers }),
+    { APP_ADMIN_TOKEN: TEST_TOKEN, ...(env || {}) },
+  );
+};
 const post = (body) => ({
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -312,13 +322,13 @@ test("SEO validates JSON, content type, size and product name", async () => {
 test("WING registration reports missing configuration and missing required fields", async () => {
   const disabled = await request(
     "/api/register-product",
-    post({ name: "상품", salePrice: 12900 }),
+    post({ name: "상품", salePrice: 12900, wholesalePrice: 5000, shippingFee: 0 }),
   );
   assert.equal(disabled.status, 503);
 
   const incomplete = await request(
     "/api/register-product",
-    post({ name: "상품", salePrice: 12900 }),
+    post({ name: "상품", salePrice: 12900, wholesalePrice: 5000, shippingFee: 0 }),
     { WING_ACCESS_KEY: "a", WING_SECRET_KEY: "b" },
   );
   assert.equal(incomplete.status, 422);
@@ -337,6 +347,8 @@ test("WING registration forwards the real Coupang answer and never fabricates su
   const body = {
     name: "주방수납장",
     salePrice: 45900,
+    wholesalePrice: 20000,
+    shippingFee: 3000,
     displayCategoryCode: "632113",
     notices: [{ categoryName: "기타 재화", detailName: "품명", content: "수납장" }],
     images: ["https://cdn1.domeggook.com/x.jpg"],

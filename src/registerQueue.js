@@ -12,6 +12,9 @@ import {
   calculateSafePrice,
   DEFAULT_COUPANG_FEE_RATE,
 } from "../public/lib/margin.js";
+import { checkAccess } from "./auth.js";
+import { checkListingCompliance } from "../public/lib/compliance.js";
+import { scoreOpportunity } from "../public/lib/opportunity.js";
 
 export const QUEUE_SOURCES = ["domeggook", "domemae", "ownerclan", "domesin"];
 export const QUEUE_STATUSES = [
@@ -38,6 +41,8 @@ export const STATUS_TRANSITIONS = {
 };
 
 const STORAGE_PREFIX = "item:";
+const META_PREFIX = "meta:";
+const memoryMeta = new Map();
 const MAX_MONEY = 100000000;
 const LOW_STOCK_THRESHOLD = 15;
 
@@ -72,6 +77,19 @@ export class RegisterQueueDurableObject {
       await storage.put(STORAGE_PREFIX + item.id, item);
       return Response.json({ ok: true });
     }
+    // 운영 메타데이터(자동 감시 결과 등). 대기열 항목과 다른 접두사로 저장한다.
+    if (url.pathname === "/meta-get") {
+      const key = String(url.searchParams.get("key") || "").slice(0, 80);
+      const value = key ? await storage.get(META_PREFIX + key) : null;
+      return Response.json(value ?? null);
+    }
+    if (url.pathname === "/meta-put" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      const key = String(body?.key || "").slice(0, 80);
+      if (!key) return Response.json({ ok: false, error: "invalid key" }, { status: 400 });
+      await storage.put(META_PREFIX + key, body.value ?? null);
+      return Response.json({ ok: true });
+    }
     if (url.pathname === "/delete" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
       if (body?.id) await storage.delete(STORAGE_PREFIX + String(body.id));
@@ -93,6 +111,7 @@ export class QueueError extends Error {
 
 /** 테스트에서 인메모리 저장소를 비운다. */
 export function clearMemoryRegisterQueue() {
+  memoryMeta.clear();
   memoryStore.clear();
 }
 
@@ -140,6 +159,37 @@ function doStore(env) {
       await postJson("/delete", { id });
     },
   };
+}
+
+/**
+ * 운영 메타데이터 읽기/쓰기(Durable Object 영속, 바인딩이 없으면 메모리).
+ * 값은 JSON 직렬화 가능한 객체여야 한다.
+ */
+export async function readQueueMeta(env, key) {
+  const namespace = env?.REGISTER_QUEUE_DO;
+  if (namespace && typeof namespace.idFromName === "function") {
+    const stub = namespace.get(namespace.idFromName("register-queue"));
+    const response = await stub.fetch(
+      "https://register-queue.internal/meta-get?key=" + encodeURIComponent(key),
+    );
+    return response.ok ? response.json() : null;
+  }
+  return memoryMeta.has(key) ? structuredClone(memoryMeta.get(key)) : null;
+}
+
+export async function writeQueueMeta(env, key, value) {
+  const namespace = env?.REGISTER_QUEUE_DO;
+  if (namespace && typeof namespace.idFromName === "function") {
+    const stub = namespace.get(namespace.idFromName("register-queue"));
+    const response = await stub.fetch("https://register-queue.internal/meta-put", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, value }),
+    });
+    return response.ok;
+  }
+  memoryMeta.set(key, structuredClone(value));
+  return true;
 }
 
 function kvStore(env) {
@@ -386,7 +436,7 @@ export async function listRegisterQueue(env, params = {}) {
   );
   return {
     ok: true,
-    items: filtered.slice(0, limit),
+    items: filtered.slice(0, limit).map(withOpportunity),
     counts,
     total: filtered.length,
     allCount: items.length,
@@ -394,6 +444,17 @@ export async function listRegisterQueue(env, params = {}) {
     filters: { status: statuses, source: source || null, origin: origin || null, sort, limit },
     generatedAt: new Date().toISOString(),
   };
+}
+
+/** 목록 응답에만 붙이는 계산값(저장하지 않음): 수익성 소싱 점수. */
+function withOpportunity(item) {
+  const result = scoreOpportunity({
+    ...item,
+    marketPrice: undefined,
+  });
+  return result
+    ? { ...item, opportunity: { score: result.score, grade: result.grade, reasons: result.reasons } }
+    : item;
 }
 
 /* ── 추가 ──────────────────────────────────────────────────────────────── */
@@ -493,6 +554,14 @@ export async function enqueueRegisterItem(env, body = {}, now = new Date()) {
     kcFlag: body.kcFlag,
     warnings: body.warnings,
   });
+  // ── 안전 가드 3: 상품명 규정 검사(건기식 금지 표현 등). 차단 표현이면 보류로 담는다. ──
+  const compliance = checkListingCompliance({ title: displayTitle, category });
+  let holdForCompliance = false;
+  for (const finding of compliance.findings.filter((f) => f.severity === "block")) {
+    const text = `규정 위반 의심: '${finding.match}'`;
+    if (!warnings.includes(text)) warnings.push(text);
+    holdForCompliance = true;
+  }
 
   let recommendedPrice = parseMoney(body.recommendedPrice, "권장 판매가(recommendedPrice)", {
     optional: true,
@@ -511,9 +580,17 @@ export async function enqueueRegisterItem(env, body = {}, now = new Date()) {
   });
   if (expectedProfit === null)
     expectedProfit = profitFor(recommendedPrice, wholesalePrice, shippingFee);
+  // ── 강제 안전 가드 1-2: 지정한 권장 판매가 자체가 역마진이면 담지 않는다. ──
+  const computedProfit = profitFor(recommendedPrice, wholesalePrice, shippingFee);
+  if (computedProfit !== null && computedProfit < 0)
+    throw new QueueError(
+      "권장 판매가가 역마진입니다(예상 이익 " + computedProfit.toLocaleString("ko-KR") + "원).",
+      400,
+      "LOSS_BLOCKED",
+    );
 
   const at = now.toISOString();
-  const status = requiresHold ? "hold" : "queued";
+  const status = requiresHold || holdForCompliance ? "hold" : "queued";
   const item = {
     id: makeId(),
     source,
@@ -616,6 +693,15 @@ export async function patchRegisterItem(env, id, body = {}, now = new Date()) {
       required: true,
     });
     if (displayTitle !== item.displayTitle) {
+      // 바꾼 상품명도 규정 검사를 다시 한다(담을 때만 검사하면 금지 표현으로 바꿔 우회 가능).
+      const recheck = checkListingCompliance({ title: displayTitle, category: item.category });
+      if (recheck.findings.some((f) => f.severity === "block"))
+        throw new QueueError(
+          "상품명에 규정 위반 의심 표현이 있습니다: " +
+            recheck.findings.filter((f) => f.severity === "block").map((f) => f.match).join(", "),
+          400,
+          "COMPLIANCE_BLOCKED",
+        );
       item.displayTitle = displayTitle;
       changes.push("displayTitle");
     }
@@ -626,6 +712,9 @@ export async function patchRegisterItem(env, id, body = {}, now = new Date()) {
     });
     if (recommendedPrice !== null && recommendedPrice <= 0)
       throw new QueueError("권장 판매가(recommendedPrice)는 0보다 커야 합니다.", 400, "INVALID_INPUT");
+    const nextProfit = profitFor(recommendedPrice, item.wholesalePrice, item.shippingFee);
+    if (nextProfit !== null && nextProfit < 0)
+      throw new QueueError("권장 판매가가 역마진입니다(예상 이익 " + nextProfit.toLocaleString("ko-KR") + "원).", 400, "LOSS_BLOCKED");
     if (recommendedPrice !== item.recommendedPrice) {
       item.recommendedPrice = recommendedPrice;
       item.expectedProfit = profitFor(recommendedPrice, item.wholesalePrice, item.shippingFee);
@@ -716,13 +805,9 @@ export async function deleteRegisterItem(env, id) {
 
 /* ── HTTP 라우팅 ────────────────────────────────────────────────────────── */
 
-function authorized(request, env) {
-  const expected = env?.REGISTER_QUEUE_TOKEN;
-  if (!expected) return true;
-  const header =
-    request.headers.get("X-Register-Queue-Token") ||
-    (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-  return Boolean(header) && header === expected;
+async function authorized(request, env) {
+  // APP_ADMIN_TOKEN 또는 REGISTER_QUEUE_TOKEN이 설정돼 있으면 일정 시간 비교로 확인한다.
+  return (await checkAccess(request, env)).ok;
 }
 
 async function readQueueJson(request) {
@@ -765,11 +850,14 @@ export async function handleRegisterQueue(request, env = {}, url) {
   try {
     if (!rest) {
       if (request.method === "GET") {
+        // 공급가·예상이익·메모·WING ID가 담기므로 토큰을 설정했다면 조회도 막는다.
+        if (!(await authorized(request, env)))
+          return json({ ok: false, error: "등록 대기열 토큰이 필요합니다.", code: "UNAUTHORIZED" }, 401);
         const params = Object.fromEntries(url.searchParams);
         return json(await listRegisterQueue(env, params));
       }
       if (request.method === "POST") {
-        if (!authorized(request, env))
+        if (!(await authorized(request, env)))
           return json({ ok: false, error: "등록 대기열 토큰이 필요합니다.", code: "UNAUTHORIZED" }, 401);
         const body = await readQueueJson(request);
         const result = await enqueueRegisterItem(env, body);
@@ -789,7 +877,7 @@ export async function handleRegisterQueue(request, env = {}, url) {
         405,
         { Allow: "PATCH, DELETE" },
       );
-    if (!authorized(request, env))
+    if (!(await authorized(request, env)))
       return json({ ok: false, error: "등록 대기열 토큰이 필요합니다.", code: "UNAUTHORIZED" }, 401);
     if (request.method === "DELETE")
       return json(await deleteRegisterItem(env, rest));

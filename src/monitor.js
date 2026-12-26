@@ -1,4 +1,5 @@
 import { DEFAULT_COUPANG_FEE_RATE } from "../public/lib/margin.js";
+import { calculateUnitEconomics } from "../public/lib/profit.js";
 import { SourcingError } from "./sourcing.js";
 import { analyzeProductUrl } from "./urlAnalyzer.js";
 
@@ -13,24 +14,29 @@ export async function checkMonitoredProducts(env = {}, items = [], options = {})
     throw new SourcingError("점검할 상품을 1개 이상 전달해주세요.", 400);
 
   const targets = items.slice(0, MAX_MONITOR_ITEMS);
-  const results = [];
-
-  for (const item of targets) {
+  const slots = new Array(targets.length);
+  const concurrency = Math.max(1, Math.min(4, Number(options.concurrency) || 3));
+  let cursor = 0;
+  // 공급사 페이지를 3개씩 병렬 점검한다(순서는 입력 순서대로 유지).
+  const worker = async () => {
+    while (cursor < targets.length) {
+      const index = cursor++;
+      const results = { push: (value) => { slots[index] = value; } };
+      await checkOne(targets[index], results);
+    }
+  };
+  const checkOne = async (item, results) => {
     const id = String(item?.id || item?.url || "");
     const name = String(item?.name || "").trim();
     const url = String(item?.url || "").trim();
-    const prevWholesale =
-      item?.wholesalePrice !== null && item?.wholesalePrice !== undefined
-        ? Number(item.wholesalePrice)
-        : null;
-    const salePrice =
-      item?.salePrice !== null && item?.salePrice !== undefined
-        ? Number(item.salePrice)
-        : null;
-    const shippingFee =
-      item?.shippingFee !== null && item?.shippingFee !== undefined
-        ? Number(item.shippingFee)
-        : 3000;
+    // 빈 문자열·"무료" 같은 값은 0원이 아니라 '모름'으로 본다(거짓 공급가 인상·역마진 누락 방지).
+    const known = (v) =>
+      v === null || v === undefined || String(v).trim() === "" || !Number.isFinite(Number(v))
+        ? null
+        : Number(v);
+    const prevWholesale = known(item?.wholesalePrice);
+    const salePrice = known(item?.salePrice);
+    const shippingFee = known(item?.shippingFee) ?? 3000;
     const feeRate =
       Number.isFinite(Number(item?.coupangFeeRate)) && Number(item.coupangFeeRate) > 0
         ? Number(item.coupangFeeRate) > 1
@@ -47,7 +53,7 @@ export async function checkMonitoredProducts(env = {}, items = [], options = {})
         alerts: ["소싱처 URL이 없어 자동 점검할 수 없습니다."],
         checkedAt: new Date().toISOString(),
       });
-      continue;
+      return;
     }
 
     try {
@@ -79,20 +85,36 @@ export async function checkMonitoredProducts(env = {}, items = [], options = {})
 
       // 현재 쿠팡 판매가 기준 순마진 재계산
       let currentNetProfit = null;
+      let currentMarginRate = null;
       if (
         salePrice !== null &&
         Number.isFinite(salePrice) &&
         salePrice > 0 &&
         currentWholesale !== null
       ) {
-        const fee = Math.round(salePrice * feeRate);
-        currentNetProfit = salePrice - fee - currentWholesale - shippingFee;
-        if (currentNetProfit <= 0) {
-          status = "margin_danger";
+        // 부가세(일반과세자)·수수료 부가세까지 반영한 실질 순이익으로 판정한다.
+        const econ = calculateUnitEconomics({
+          salePrice,
+          wholesalePrice: currentWholesale,
+          shippingFee,
+          coupangFeeRate: feeRate,
+          adRate: item?.adRate ?? 0,
+          vatMode: item?.vatMode,
+        });
+        currentNetProfit = econ ? econ.netProfit : null;
+        currentMarginRate = econ ? econ.marginRate : null;
+        if (currentNetProfit !== null && currentNetProfit <= 0) {
+          if (status !== "out_of_stock") status = "margin_danger";
           alerts.push(
-            `현재 판매가(${salePrice.toLocaleString("ko-KR")}원) 기준 역마진(${currentNetProfit.toLocaleString("ko-KR")}원) 위험입니다.`,
+            `현재 판매가(${salePrice.toLocaleString("ko-KR")}원) 기준 부가세 포함 역마진(${currentNetProfit.toLocaleString("ko-KR")}원) 위험입니다.`,
           );
         }
+      }
+
+      // 공급가·재고를 하나도 확인하지 못했으면 '정상'이 아니라 '확인 불가'다.
+      if (status === "ok" && currentWholesale === null && (inStock === null || inStock === undefined) && (stock === null || stock === undefined)) {
+        status = "unknown";
+        if (!fresh.fetchWarning) alerts.push("공급가·재고를 확인하지 못했습니다. 공급사 페이지를 직접 확인하세요.");
       }
 
       if (alerts.length === 0 && fresh.fetchWarning) {
@@ -110,6 +132,7 @@ export async function checkMonitoredProducts(env = {}, items = [], options = {})
         priceDiff,
         salePrice,
         currentNetProfit,
+        currentMarginRate,
         inStock,
         stock,
         alerts,
@@ -125,7 +148,9 @@ export async function checkMonitoredProducts(env = {}, items = [], options = {})
         checkedAt: new Date().toISOString(),
       });
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, worker));
+  const results = slots.filter(Boolean);
 
   const summary = {
     total: results.length,

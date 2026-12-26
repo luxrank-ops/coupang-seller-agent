@@ -154,21 +154,24 @@ export function wingNotes(env = {}) {
   };
 }
 
+// Workers 시계는 UTC이므로 쿠팡(KST) 기준 시각으로 바꿔 만든다. 시간대 없는 문자열은 이미 KST로 본다.
 const dateTime = (value) => {
-  const date = new Date(value);
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value))
+    return value.length === 16 ? value + ":00" : value;
+  const date = new Date(new Date(value).getTime() + 9 * 3600000);
   const pad = (n) => String(n).padStart(2, "0");
   return (
-    date.getFullYear() +
+    date.getUTCFullYear() +
     "-" +
-    pad(date.getMonth() + 1) +
+    pad(date.getUTCMonth() + 1) +
     "-" +
-    pad(date.getDate()) +
+    pad(date.getUTCDate()) +
     "T" +
-    pad(date.getHours()) +
+    pad(date.getUTCHours()) +
     ":" +
-    pad(date.getMinutes()) +
+    pad(date.getUTCMinutes()) +
     ":" +
-    pad(date.getSeconds())
+    pad(date.getUTCSeconds())
   );
 };
 
@@ -186,7 +189,7 @@ export function buildSellerProductPayload(env, input = {}) {
     problems.push("판매가");
   const originalPrice = Number(input.originalPrice || salePrice);
   const categoryCode = String(input.displayCategoryCode || "").trim();
-  if (!/^\d{6,12}$/.test(categoryCode) && categoryCode !== "")
+  if (!/^\d{4,12}$/.test(categoryCode) && categoryCode !== "")
     problems.push("노출카테고리 코드 형식");
   if (!categoryCode) problems.push("노출카테고리 코드(displayCategoryCode)");
   const notices = Array.isArray(input.notices) ? input.notices : [];
@@ -208,6 +211,7 @@ export function buildSellerProductPayload(env, input = {}) {
     return { ok: false, problems, payload: null };
 
   const payload = {
+    displayCategoryCode: Number(categoryCode),
     sellerProductName: name.slice(0, 100),
     vendorId: env.WING_VENDOR_ID || "A01818224",
     saleStartedAt: dateTime(input.saleStartedAt || Date.now()),
@@ -307,8 +311,10 @@ export async function registerSellerProduct(env, input, fetcher = fetch) {
     body: built.payload,
     fetcher,
   });
+  // 쿠팡은 HTTP 200에 code:"ERROR"를 담아 거부하기도 하므로 업무 코드까지 확인한다.
+  const businessOk = !result.code || String(result.code).toUpperCase() === "SUCCESS";
   return {
-    ok: result.ok,
+    ok: result.ok && businessOk,
     status: result.status,
     code: result.code,
     message: result.message || result.raw,

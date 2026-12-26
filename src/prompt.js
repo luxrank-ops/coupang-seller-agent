@@ -1,4 +1,6 @@
 import { SourcingError } from "./sourcing.js";
+import { callJsonLLM } from "./ai.js";
+import { checkListingCompliance } from "../public/lib/compliance.js";
 
 function escapeHtml(value) {
   return String(value).replace(
@@ -146,7 +148,9 @@ export async function generateProductSeo(info, env, fetcher = fetch) {
   const configured =
     provider === "gemini"
       ? Boolean(env.GEMINI_API_KEY)
-      : provider === "openai" && Boolean(env.OPENAI_API_KEY);
+      : provider === "arena"
+        ? Boolean(env.ARENA_API_KEY)
+        : provider === "openai" && Boolean(env.OPENAI_API_KEY);
   if (!configured)
     return {
       result: templateSeo(info),
@@ -155,7 +159,24 @@ export async function generateProductSeo(info, env, fetcher = fetch) {
     };
 
   const attempts =
-    provider === "gemini"
+    provider === "arena"
+      ? [
+          async () => {
+            const out = await callJsonLLM(
+              { ARENA_API_KEY: env.ARENA_API_KEY, ARENA_MODEL: env.ARENA_MODEL },
+              COUPANG_SELLER_SYSTEM_PROMPT,
+              JSON.stringify(info),
+              { fetcher, maxTokens: 1500 },
+            );
+            return pickResult("openai", {
+              choices: [{ message: { content: JSON.stringify(out.data) } }],
+            });
+          },
+          ...(env.GEMINI_API_KEY
+            ? geminiModelChain(env).map((model) => () => callGemini(model, info, env, fetcher))
+            : []),
+        ]
+      : provider === "gemini"
       ? geminiModelChain(env).map((model) => () =>
           callGemini(model, info, env, fetcher),
         )
@@ -169,6 +190,12 @@ export async function generateProductSeo(info, env, fetcher = fetch) {
       const result = await attempt();
       return {
         result,
+        compliance: checkListingCompliance({
+          title: result.productName,
+          tags: result.searchTags,
+          description: result.sellingPoints.join("\n"),
+          category: info.category,
+        }),
         mode: "ai",
         note: "AI 초안입니다. 상품명·표현·인증·권리를 직접 검토하세요.",
       };
