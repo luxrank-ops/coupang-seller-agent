@@ -116,7 +116,11 @@ export async function callJsonLLM(env, system, user, options = {}) {
           : provider === "gemini"
             ? await callGemini(env, system, user, fetcher)
             : await callOpenai(env, system, user, fetcher);
-      return { provider, model: out.model, cost: out.cost, data: extractJson(out.text) };
+      const data = extractJson(out.text);
+      // null·배열·빈 객체는 '성공'이 아니므로 다음 공급자로 넘어간다.
+      if (!data || typeof data !== "object" || Array.isArray(data) || !Object.keys(data).length)
+        throw new Error(provider + ": JSON 객체가 비어 있음");
+      return { provider, model: out.model, cost: out.cost, data };
     } catch (error) {
       cause = error;
     }
@@ -163,11 +167,11 @@ export function normalizeListingPack(raw, info = {}) {
   const description = [
     ...sellingPoints,
     ...detailSections.map((s) => s.heading + " " + s.body),
-    ...faq.map((f) => f.a),
+    ...faq.map((f) => f.q + " " + f.a),
   ].join("\n");
   const titleChecks = titles.map((title) => ({
     title,
-    ...checkListingCompliance({ title, tags: searchTags, description: "", category: info.category }),
+    ...checkListingCompliance({ title, tags: [], description: "", category: info.category }), // 태그는 bodyCheck에서 검사
   }));
   const best = titleChecks.filter((t) => !t.blocked).sort((a, b) => b.score - a.score)[0] || null;
   const bodyCheck = checkListingCompliance({

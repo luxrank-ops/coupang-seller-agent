@@ -3,10 +3,12 @@
  */
 import { escapeHtml as esc, safeExternalUrl } from "./lib/products.js";
 import { checkListingCompliance } from "./lib/compliance.js";
-import { aggregateSettlement, reconcileSettlement } from "./lib/settlement.js";
+import { aggregateSettlement, reconcileSettlement, parseCostTable } from "./lib/settlement.js";
 
 const TOKEN_KEY = "csa-admin-token";
 const $ = (id) => document.getElementById(id);
+/** 숫자만 출력(응답이 문자열이어도 HTML로 해석되지 않게). */
+const numText = (n) => (n === null || n === undefined || !Number.isFinite(Number(n)) ? "-" : String(Number(n)));
 const won = (n) => (n === null || n === undefined || !Number.isFinite(Number(n)) ? "-" : Number(n).toLocaleString("ko-KR") + "원");
 
 /* ── 관리자 토큰: /api/* 요청에 자동으로 붙인다(설정했을 때만) ── */
@@ -102,8 +104,8 @@ function renderEconomics(e, title) {
     <dt>반품 손실(기대값)</dt><dd>${won(e.returnLoss)}</dd>
     <dt>납부 부가세</dt><dd>${won(e.vat)}</dd>
     <dt>원가+배송+포장</dt><dd>${won(e.goodsCost)}</dd>
-    <dt>순이익</dt><dd class="${e.netProfit > 0 ? "pos" : "neg"}"><strong>${won(e.netProfit)} (${e.marginRate}%)</strong></dd>
-    <dt>손익분기 광고비율</dt><dd>${e.breakEvenAdRate}% · ROAS ${e.breakEvenRoas ? e.breakEvenRoas + "%" : "-"}</dd>
+    <dt>순이익</dt><dd class="${e.netProfit > 0 ? "pos" : "neg"}"><strong>${won(e.netProfit)} (${numText(e.marginRate)}%)</strong></dd>
+    <dt>손익분기 광고비율</dt><dd>${numText(e.breakEvenAdRate)}% · ROAS ${e.breakEvenRoas ? numText(e.breakEvenRoas) + "%" : "-"}</dd>
   </dl></div>`;
 }
 
@@ -118,11 +120,11 @@ async function runSimulation(event) {
       <span>최소 마진가 ${won(r.floorPrice)} · 목표 마진가 ${won(r.targetPrice)}</span></div>`;
     html += renderEconomics(data.economics, "입력한 판매가 기준");
     if (r.economics) html += renderEconomics(r.economics, "추천가 기준");
-    if (data.goal) html += `<p class="lab-goal">월 목표 달성: 한 달 ${data.goal.monthly.toLocaleString("ko-KR")}개(하루 약 ${data.goal.daily}개) 판매 필요</p>`;
+    if (data.goal) html += `<p class="lab-goal">월 목표 달성: 한 달 ${esc(Number(data.goal.monthly).toLocaleString("ko-KR"))}개(하루 약 ${numText(data.goal.daily)}개) 판매 필요</p>`;
     if (data.bundles?.length) {
       html += `<h4>묶음 구성(목표 마진 기준)</h4><table class="lab-table"><thead><tr><th>구성</th><th>판매가</th><th>개당</th><th>건당 이익</th><th>마진</th></tr></thead><tbody>`;
       for (const b of data.bundles)
-        html += `<tr><td>${b.quantity}개</td><td>${won(b.price)}</td><td>${won(b.unitPrice)}</td><td>${won(b.netProfit)}</td><td>${b.marginRate ?? "-"}%</td></tr>`;
+        html += `<tr><td>${numText(b.quantity)}개</td><td>${won(b.price)}</td><td>${won(b.unitPrice)}</td><td>${won(b.netProfit)}</td><td>${numText(b.marginRate)}%</td></tr>`;
       html += "</tbody></table>";
     }
     $("labProfitResult").innerHTML = html;
@@ -136,7 +138,7 @@ async function runSimulation(event) {
 function renderFindings(findings) {
   if (!findings.length) return "<p class=\"lab-ok\">문제 표현이 발견되지 않았습니다.</p>";
   return "<ul class=\"lab-findings\">" + findings.map((f) =>
-    `<li class="${f.severity}"><b>${f.severity === "block" ? "차단" : "주의"}</b> '${esc(f.match)}' — ${esc(f.message)}${f.suggestion ? " → " + esc(f.suggestion) : ""}</li>`).join("") + "</ul>";
+    `<li class="${f.severity === "block" ? "block" : "warn"}"><b>${f.severity === "block" ? "차단" : "주의"}</b> '${esc(f.match)}' — ${esc(f.message)}${f.suggestion ? " → " + esc(f.suggestion) : ""}</li>`).join("") + "</ul>";
 }
 
 function runCompliance(event) {
@@ -147,7 +149,7 @@ function runCompliance(event) {
     category: $("labCategory").value || $("labTitle").value,
   });
   $("labComplianceResult").innerHTML =
-    `<p>점수 <strong>${result.score}</strong>/100${result.health ? " · 건강기능식품 규칙 적용" : ""}${result.blocked ? " · <span class=\"neg\">등록 전 수정 필요</span>" : ""}</p>` +
+    `<p>점수 <strong>${numText(result.score)}</strong>/100${result.health ? " · 건강기능식품 규칙 적용" : ""}${result.blocked ? " · <span class=\"neg\">등록 전 수정 필요</span>" : ""}</p>` +
     renderFindings(result.findings);
 }
 
@@ -164,7 +166,7 @@ async function runListingPack() {
     }
     const p = data.pack;
     let html = "<h4>상품명 후보</h4><ol>" + p.titles.map((t) =>
-      `<li>${esc(t.title)} <small>(${t.blocked ? "차단" : t.score + "점"})</small></li>`).join("") + "</ol>";
+      `<li>${esc(t.title)} <small>(${t.blocked ? "차단" : numText(t.score) + "점"})</small></li>`).join("") + "</ol>";
     html += "<h4>검색어</h4><p>" + p.searchTags.map(esc).join(", ") + "</p>";
     html += "<h4>핵심 장점</h4><ul>" + p.sellingPoints.map((s) => `<li>${esc(s)}</li>`).join("") + "</ul>";
     if (p.detailSections.length) html += "<h4>상세페이지 구성</h4>" + p.detailSections.map((s) => `<p><b>${esc(s.heading)}</b><br>${esc(s.body)}</p>`).join("");
@@ -201,14 +203,6 @@ async function runSupplierCompare(event) {
 }
 
 /* ── 정산 CSV ABC (브라우저 안에서만 처리) ── */
-function parseCostTable(text) {
-  const costs = {};
-  for (const line of String(text || "").split(/\r?\n/)) {
-    const [key, cost, ship] = line.split(/[,\t]/).map((s) => s?.trim());
-    if (key && Number.isFinite(Number(cost))) costs[key] = { unitCost: Number(cost), shippingPerOrder: Number(ship) || 0 };
-  }
-  return costs;
-}
 
 async function runSettlement() {
   const file = $("labCsv").files?.[0];

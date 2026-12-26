@@ -3,6 +3,7 @@
  * 브라우저·Worker·테스트가 같은 함수를 쓴다.
  */
 import { calculateUnitEconomics, solvePriceForMargin } from "./profit.js";
+import { distance as levenshtein } from "./vendor/fastest-levenshtein.js";
 
 const clamp01 = (v) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
 
@@ -78,9 +79,51 @@ export function sameProductLikelihood(a = "", b = "") {
   const wa = words(a);
   const wb = words(b);
   if (!wa.size || !wb.size) return 0;
+  // 띄어쓰기만 다른 같은 이름(캠핑의자 / 캠핑 의자)은 동일 상품으로 본다.
+  const compact = (set) => [...set].join("");
+  if (compact(wa) === compact(wb)) return 1;
+  // 단어 일치: 완전 일치 + 한글 자모 단위 편집거리로 오탈자·붙여쓰기 흡수(접이식의자 ↔ 접이식 의자, 텀블러 ↔ 텀블러컵 X).
   let inter = 0;
-  for (const w of wa) if (wb.has(w)) inter += 1;
+  const used = new Set();
+  for (const w of wa) {
+    if (wb.has(w)) {
+      inter += 1;
+      used.add(w);
+      continue;
+    }
+    const match = [...wb].find((o) => !used.has(o) && !wa.has(o) && fuzzyWordMatch(w, o));
+    if (match) {
+      inter += 1;
+      used.add(match);
+    }
+  }
   return Number((inter / (wa.size + wb.size - inter)).toFixed(2));
+}
+
+/** 한글 음절을 초·중·종성 자모로 풀어 편집거리를 더 정밀하게 잰다(유니코드 산술, 외부 사전 없음). */
+export function toJamo(text = "") {
+  let out = "";
+  for (const ch of String(text)) {
+    const code = ch.charCodeAt(0) - 0xac00;
+    if (code < 0 || code > 11171) {
+      out += ch;
+      continue;
+    }
+    out += String.fromCharCode(0x1100 + Math.floor(code / 588));
+    out += String.fromCharCode(0x1161 + Math.floor((code % 588) / 28));
+    if (code % 28) out += String.fromCharCode(0x11a7 + (code % 28));
+  }
+  return out;
+}
+
+/** 두 단어가 사실상 같은지: 3글자 이상이고 자모 편집거리 비율 ≥ 0.85(숫자가 다르면 불일치). */
+export function fuzzyWordMatch(a = "", b = "") {
+  if (a.length < 3 || b.length < 3) return false;
+  if (/\d/.test(a) || /\d/.test(b)) return false;
+  const ja = toJamo(a);
+  const jb = toJamo(b);
+  const ratio = 1 - levenshtein(ja, jb) / Math.max(ja.length, jb.length);
+  return ratio >= 0.85;
 }
 
 /**
@@ -93,7 +136,10 @@ export function rankSuppliers(reference = {}, candidates = [], { minSimilarity =
   return (Array.isArray(candidates) ? candidates : [])
     .map((c) => {
       const similarity = reference.name ? sameProductLikelihood(reference.name, c.name) : 1;
-      const wholesale = Number(c.wholesalePrice);
+      const wholesale =
+        c.wholesalePrice === null || c.wholesalePrice === undefined || String(c.wholesalePrice).trim() === ""
+          ? NaN
+          : Number(c.wholesalePrice);
       const shipping = c.shippingFee === null || c.shippingFee === undefined ? NaN : Number(c.shippingFee);
       return { ...c, similarity, landedCost: Number.isFinite(wholesale) && Number.isFinite(shipping) ? wholesale + shipping : null };
     })

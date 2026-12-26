@@ -580,6 +580,14 @@ export async function enqueueRegisterItem(env, body = {}, now = new Date()) {
   });
   if (expectedProfit === null)
     expectedProfit = profitFor(recommendedPrice, wholesalePrice, shippingFee);
+  // ── 강제 안전 가드 1-2: 지정한 권장 판매가 자체가 역마진이면 담지 않는다. ──
+  const computedProfit = profitFor(recommendedPrice, wholesalePrice, shippingFee);
+  if (computedProfit !== null && computedProfit < 0)
+    throw new QueueError(
+      "권장 판매가가 역마진입니다(예상 이익 " + computedProfit.toLocaleString("ko-KR") + "원).",
+      400,
+      "LOSS_BLOCKED",
+    );
 
   const at = now.toISOString();
   const status = requiresHold || holdForCompliance ? "hold" : "queued";
@@ -685,6 +693,15 @@ export async function patchRegisterItem(env, id, body = {}, now = new Date()) {
       required: true,
     });
     if (displayTitle !== item.displayTitle) {
+      // 바꾼 상품명도 규정 검사를 다시 한다(담을 때만 검사하면 금지 표현으로 바꿔 우회 가능).
+      const recheck = checkListingCompliance({ title: displayTitle, category: item.category });
+      if (recheck.findings.some((f) => f.severity === "block"))
+        throw new QueueError(
+          "상품명에 규정 위반 의심 표현이 있습니다: " +
+            recheck.findings.filter((f) => f.severity === "block").map((f) => f.match).join(", "),
+          400,
+          "COMPLIANCE_BLOCKED",
+        );
       item.displayTitle = displayTitle;
       changes.push("displayTitle");
     }
@@ -695,6 +712,9 @@ export async function patchRegisterItem(env, id, body = {}, now = new Date()) {
     });
     if (recommendedPrice !== null && recommendedPrice <= 0)
       throw new QueueError("권장 판매가(recommendedPrice)는 0보다 커야 합니다.", 400, "INVALID_INPUT");
+    const nextProfit = profitFor(recommendedPrice, item.wholesalePrice, item.shippingFee);
+    if (nextProfit !== null && nextProfit < 0)
+      throw new QueueError("권장 판매가가 역마진입니다(예상 이익 " + nextProfit.toLocaleString("ko-KR") + "원).", 400, "LOSS_BLOCKED");
     if (recommendedPrice !== item.recommendedPrice) {
       item.recommendedPrice = recommendedPrice;
       item.expectedProfit = profitFor(recommendedPrice, item.wholesalePrice, item.shippingFee);
@@ -830,6 +850,9 @@ export async function handleRegisterQueue(request, env = {}, url) {
   try {
     if (!rest) {
       if (request.method === "GET") {
+        // 공급가·예상이익·메모·WING ID가 담기므로 토큰을 설정했다면 조회도 막는다.
+        if (!(await authorized(request, env)))
+          return json({ ok: false, error: "등록 대기열 토큰이 필요합니다.", code: "UNAUTHORIZED" }, 401);
         const params = Object.fromEntries(url.searchParams);
         return json(await listRegisterQueue(env, params));
       }

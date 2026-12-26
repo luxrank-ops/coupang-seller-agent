@@ -465,7 +465,7 @@ test("DELETE removes queued/cancelled/rejected items only and 404s unknown ids",
   assert.equal(list.items[0].id, c.id);
 });
 
-test("REGISTER_QUEUE_TOKEN guards write APIs only when configured; GET stays open", async () => {
+test("REGISTER_QUEUE_TOKEN guards write APIs and (when configured) the GET list too", async () => {
   const guarded = { REGISTER_QUEUE_TOKEN: "secret-queue-token" };
   const denied = await request("/api/register-queue", post(baseItem()), guarded);
   assert.equal(denied.status, 401);
@@ -502,8 +502,15 @@ test("REGISTER_QUEUE_TOKEN guards write APIs only when configured; GET stays ope
   );
   assert.equal(patchAllowed.status, 200);
 
-  const openGet = await request("/api/register-queue", undefined, guarded);
-  assert.equal(openGet.status, 200);
+  // 토큰을 설정했다면 공급가·이익이 담긴 목록 조회도 토큰이 있어야 한다.
+  const deniedGet = await request("/api/register-queue", undefined, guarded);
+  assert.equal(deniedGet.status, 401);
+  const allowedGet = await request(
+    "/api/register-queue",
+    { headers: { "X-Register-Queue-Token": "secret-queue-token" } },
+    guarded,
+  );
+  assert.equal(allowedGet.status, 200);
 });
 
 test("route rejects unsupported methods and malformed JSON without leaking internals", async () => {

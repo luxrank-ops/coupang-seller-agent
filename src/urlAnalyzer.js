@@ -566,7 +566,11 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
         ? Math.round(Number(opt.addPrice))
         : 0;
       const optWholesale =
-        Number.isFinite(Number(opt?.wholesalePrice)) && Number(opt.wholesalePrice) >= 0
+        opt?.wholesalePrice !== null &&
+        opt?.wholesalePrice !== undefined &&
+        String(opt.wholesalePrice).trim() !== "" &&
+        Number.isFinite(Number(opt.wholesalePrice)) &&
+        Number(opt.wholesalePrice) >= 0
           ? Math.round(Number(opt.wholesalePrice))
           : wholesalePrice !== null
             ? Math.max(0, wholesalePrice + addPrice)
