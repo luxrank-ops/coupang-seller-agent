@@ -1,14 +1,26 @@
 import {
+  assessIslandShipping,
   assessResaleMargin,
   calculateSafePrice,
   DEFAULT_COUPANG_FEE_RATE,
+  ISLAND_SURCHARGE_CAP,
 } from "../public/lib/margin.js";
 import { recommendCoupangCategory } from "../public/lib/categories.js";
 import { buildDetailHtml } from "../public/lib/detailBuilder.js";
+import { verifyCopy } from "../public/lib/copyEngine.js";
 import { generateProductSeo } from "./prompt.js";
-import { getDomeggookItem, SourcingError } from "./sourcing.js";
+import { getDomeggookItem, getDomemaeItem, SourcingError } from "./sourcing.js";
 import { getDomesinItem, isValidIcode } from "./domesin.js";
 import { BLOCK_WORDS, REVIEW_WORDS } from "./trending.js";
+
+/** 도매몰 판매상태 문자열을 판매중 여부로 바꾼다. 모르면 null. */
+function statusToInStock(status) {
+  const s = String(status || "").trim();
+  if (!s) return null;
+  if (/(품절|판매\s*중지|중지|삭제|거절|숨김)/.test(s)) return false;
+  if (/판매\s*중|정상|판매/.test(s)) return true;
+  return null;
+}
 
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_HTML_BYTES = 512_000;
@@ -326,37 +338,55 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
     imageUrl: "",
     wholesalePrice: null,
     shippingFee: null,
+    jejuExtra: null,
+    islandExtra: null,
     minOrder: 1,
     category: "",
     sku: detected.sku,
     stock: null,
     inStock: null,
     options: [],
+    origin: "",
+    manufacturer: "",
+    model: "",
+    weight: "",
+    size: "",
   };
   let extractionMethod = "html";
   let fetchWarning = "";
 
-  // 1) 도매꾹 API 키가 설정되어 있고 상품번호가 있으면 공식 상세 API를 우선 조회한다.
+  // 1) 도매꾹 Open API 키가 설정되어 있고 상품번호가 있으면 공식 상세 API를 우선 조회한다.
+  //    (도매매 URL 은 같은 4.6 API 의 market=supply 판매 조건을 읽는다.)
   if (
-    detected.sourceId === "domeggook" &&
+    (detected.sourceId === "domeggook" || detected.sourceId === "domemae") &&
     detected.sku &&
     env.DOMEGGOOK_API_KEY
   ) {
     try {
-      const detail = await getDomeggookItem(env, detected.sku, { fetcher });
-      const item = detail.item || {};
+      const detail =
+        detected.sourceId === "domemae"
+          ? await getDomemaeItem(env, detected.sku, fetcher)
+          : await getDomeggookItem(env, detected.sku, fetcher);
+      // 4.6 getItemView 는 중첩 item 없는 평탄한 객체다(title·price·delivery·moq…).
       extracted = {
-        name: item.name || "",
+        name: detail.title || "",
         description: "",
-        imageUrl: item.imageUrl || "",
-        wholesalePrice: item.wholesalePrice ?? null,
-        shippingFee: item.shippingFee ?? null,
-        minOrder: item.minOrder ?? 1,
-        category: item.categoryName || "",
-        sku: item.sku || detected.sku,
-        stock: item.stock ?? null,
-        inStock: item.inStock ?? null,
-        options: Array.isArray(item.options) ? item.options : [],
+        imageUrl: detail.image || "",
+        wholesalePrice: detail.price ?? null,
+        shippingFee: detail.delivery?.fee ?? null,
+        jejuExtra: detail.delivery?.jejuExtra ?? null,
+        islandExtra: detail.delivery?.islandExtra ?? null,
+        minOrder: detail.moq ?? 1,
+        category: detail.category?.name || "",
+        sku: detail.no || detected.sku,
+        stock: detail.inventory ?? null,
+        inStock: statusToInStock(detail.status),
+        options: Array.isArray(detail.options) ? detail.options : [],
+        origin: detail.detail?.origin || "",
+        manufacturer: detail.detail?.manufacturer || "",
+        model: detail.detail?.model || "",
+        weight: detail.detail?.weight || "",
+        size: detail.detail?.size || "",
       };
       extractionMethod = "domeggook_api";
     } catch (err) {
@@ -464,6 +494,11 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
     overrideWholesale !== null ? overrideWholesale : extracted.wholesalePrice;
   const shippingFee =
     overrideShipping !== null ? overrideShipping : extracted.shippingFee;
+  // 제주·도서 추가 배송비(도매 상세에서 오면 반영, 미확인은 null 그대로)
+  const overrideJeju = parseOptionalMoney(input.jejuExtra);
+  const overrideIsland = parseOptionalMoney(input.islandExtra);
+  const jejuExtra = overrideJeju !== null ? overrideJeju : extracted.jejuExtra ?? null;
+  const islandExtra = overrideIsland !== null ? overrideIsland : extracted.islandExtra ?? null;
 
   // 3.5) 쿠팡 카테고리 및 표준 수수료율 자동 추천
   const recommendedCategory = recommendCoupangCategory(name, category);
@@ -512,14 +547,24 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
       const addPrice = Number.isFinite(Number(opt?.addPrice))
         ? Math.round(Number(opt.addPrice))
         : 0;
-      const optWholesale =
-        Number.isFinite(Number(opt?.wholesalePrice)) && Number(opt.wholesalePrice) >= 0
-          ? Math.round(Number(opt.wholesalePrice))
-          : wholesalePrice !== null
-            ? Math.max(0, wholesalePrice + addPrice)
-            : null;
+      // 공백·null 을 Number() 로 바꾸면 0원 원가가 되어 헐값 판매가가 나온다 → 미입력으로 처리.
+      const rawOptWholesale = opt?.wholesalePrice;
+      const optWholesaleKnown =
+        rawOptWholesale !== null &&
+        rawOptWholesale !== undefined &&
+        String(rawOptWholesale).trim() !== "" &&
+        Number.isFinite(Number(rawOptWholesale)) &&
+        Number(rawOptWholesale) > 0;
+      const optWholesale = optWholesaleKnown
+        ? Math.round(Number(rawOptWholesale))
+        : wholesalePrice !== null
+          ? Math.max(0, wholesalePrice + addPrice)
+          : null;
       const stock =
-        opt?.stock !== null && opt?.stock !== undefined && Number.isFinite(Number(opt.stock))
+        opt?.stock !== null &&
+        opt?.stock !== undefined &&
+        String(opt.stock).trim() !== "" &&
+        Number.isFinite(Number(opt.stock))
           ? Math.max(0, Math.round(Number(opt.stock)))
           : null;
       const inStock =
@@ -527,7 +572,7 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
           ? opt.inStock
           : stock !== null
             ? stock > 0
-            : true;
+            : null;
       let optMargin = null;
       if (optWholesale !== null) {
         try {
@@ -563,6 +608,12 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
           coupangFeeRate,
         })
       : null;
+  // 제주·도서 추가 배송비를 최저가 기준 순마진에서 빼고 판정한다(미확인이면 pending).
+  const island = assessIslandShipping({
+    jejuExtra,
+    islandExtra,
+    netProfit: resale?.netProfit ?? null,
+  });
 
   // 5) 상품 리스크 & 등록 가능 여부 분석
   const blockedWords = keywordHits(name, BLOCK_WORDS);
@@ -614,6 +665,13 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
         : "쿠팡 최저가를 입력하면 역마진 여부를 자동 판정합니다",
     },
     {
+      key: "island_shipping",
+      label: `제주·도서 추가 배송비 상한(${ISLAND_SURCHARGE_CAP.toLocaleString("ko-KR")}원)`,
+      ok: island.verdict !== "block" && island.verdict !== "review",
+      pending: island.verdict === "unknown",
+      note: island.note,
+    },
+    {
       key: "image",
       label: "대표 이미지",
       ok: Boolean(imageUrl),
@@ -629,12 +687,16 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
   } else if (resale?.isLoss) {
     readiness = "blocked";
     summary = `쿠팡 최저가 -100원 기준 역마진(${resale.netProfit.toLocaleString("ko-KR")}원)이라 등록을 차단했습니다.`;
+  } else if (island.lossOnIsland) {
+    readiness = "blocked";
+    summary = `${island.note} → 도서산간 주문마다 적자라 등록을 차단했습니다.`;
   } else if (
     !name ||
     wholesalePrice === null ||
     shippingAssumed ||
     reviewWords.length > 0 ||
-    resale?.verdict === "thin"
+    resale?.verdict === "thin" ||
+    island.verdict === "review"
   ) {
     readiness = "review";
     summary =
@@ -644,7 +706,9 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
           ? `인증·주의 키워드(${reviewWords.join(", ")})를 확인한 뒤 등록하세요.`
           : resale?.verdict === "thin"
             ? "쿠팡 최저가 기준 순마진율이 5% 미만입니다. 판매가와 원가를 다시 확인하세요."
-            : "배송비가 기본값(3,000원)으로 계산되었습니다. 실제 배송비를 확인한 뒤 등록하세요.";
+            : island.verdict === "review"
+              ? island.note
+              : "배송비가 기본값(3,000원)으로 계산되었습니다. 실제 배송비를 확인한 뒤 등록하세요.";
   }
 
   // 6) 쿠팡 SEO 자동 초안 생성
@@ -669,6 +733,43 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
       }
     } catch {
       seo = null;
+    }
+  }
+
+  // 6.5) 카피 검증 — 생성된 상품명·소구점·태그가 허위·과장·타사 상표·금지어를 쓰지 않았는지.
+  const copyFacts = {};
+  if (extracted.origin) copyFacts.origin = extracted.origin;
+  if (extracted.manufacturer) copyFacts.manufacturer = extracted.manufacturer;
+  if (extracted.model) copyFacts.model = extracted.model;
+  if (shippingFee !== null) copyFacts.shipping = { fee: shippingFee };
+  const copyVerification = seo
+    ? verifyCopy(
+        {
+          productName: seo.seoProductName || "",
+          sellingPoints: seo.sellingPoints || [],
+          searchTags: seo.searchTags || [],
+          facts: copyFacts,
+        },
+        { checkDisclosures: false },
+      )
+    : null;
+  if (copyVerification) {
+    const blockViolations = copyVerification.violations.filter((v) => v.severity === "block");
+    const reviewViolations = copyVerification.violations.filter((v) => v.severity === "review");
+    checks.push({
+      key: "claims",
+      label: "허위·과장·타사 상표 카피 검사",
+      ok: copyVerification.decision !== "block",
+      note:
+        copyVerification.decision === "block"
+          ? `차단 표현: ${[...new Set(blockViolations.map((v) => v.matched || v.reason))].slice(0, 3).join(", ")}`
+          : copyVerification.decision === "review"
+            ? `검토 표현: ${[...new Set(reviewViolations.map((v) => v.matched || v.reason))].slice(0, 3).join(", ")}`
+            : "차단·검토 표현 없음",
+    });
+    if (copyVerification.decision === "block" && readiness !== "blocked") {
+      readiness = "review";
+      summary = `카피에서 차단 표현(${blockViolations[0]?.matched || blockViolations[0]?.reason})이 감지되어 사람 확인이 필요합니다.`;
     }
   }
 
@@ -702,6 +803,8 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
       sku: extracted.sku || "",
       wholesalePrice,
       shippingFee,
+      jejuExtra,
+      islandExtra,
       effectiveShipping,
       shippingAssumed,
       minOrder: extracted.minOrder,
@@ -715,6 +818,7 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
     recommendedCategory,
     margin,
     resale,
+    island,
     settings: {
       targetMarginRate,
       coupangFeeRate,
@@ -726,6 +830,7 @@ export async function analyzeProductUrl(env = {}, input = {}, options = {}) {
       summary,
       blockedWords,
       reviewWords,
+      copyVerification,
       checks,
     },
     seo,

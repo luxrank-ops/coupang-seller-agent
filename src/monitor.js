@@ -28,9 +28,12 @@ export async function checkMonitoredProducts(env = {}, items = [], options = {})
         ? Number(item.salePrice)
         : null;
     const shippingFee =
-      item?.shippingFee !== null && item?.shippingFee !== undefined
+      item?.shippingFee !== null &&
+      item?.shippingFee !== undefined &&
+      String(item.shippingFee).trim() !== "" &&
+      Number.isFinite(Number(item.shippingFee))
         ? Number(item.shippingFee)
-        : 3000;
+        : null;
     const feeRate =
       Number.isFinite(Number(item?.coupangFeeRate)) && Number(item.coupangFeeRate) > 0
         ? Number(item.coupangFeeRate) > 1
@@ -55,11 +58,22 @@ export async function checkMonitoredProducts(env = {}, items = [], options = {})
       const currentWholesale = fresh.product?.wholesalePrice ?? null;
       const inStock = fresh.product?.inStock;
       const stock = fresh.product?.stock;
+      const currentShippingFee =
+        fresh.product?.shippingFee !== null &&
+        fresh.product?.shippingFee !== undefined
+          ? Number(fresh.product.shippingFee)
+          : null;
       const alerts = [];
+      // 상태 우선순위: 품절 > 역마진 > 공급가·배송비 인상 > 미확인 > 정상
+      // (품절이 역마진으로 덮어써져 품절을 놓치는 일을 막는다.)
+      const RANK = { ok: 0, unknown: 1, price_up: 2, margin_danger: 3, out_of_stock: 4 };
       let status = "ok";
+      const raise = (next) => {
+        if (RANK[next] > RANK[status]) status = next;
+      };
 
       if (inStock === false || stock === 0) {
-        status = "out_of_stock";
+        raise("out_of_stock");
         alerts.push("공급사 품절 감지 — 쿠팡 일시품절 처리를 권장합니다.");
       }
 
@@ -71,13 +85,25 @@ export async function checkMonitoredProducts(env = {}, items = [], options = {})
           : null;
 
       if (priceDiff !== null && priceDiff > 0) {
-        if (status === "ok") status = "price_up";
+        raise("price_up");
         alerts.push(
           `공급가가 ${prevWholesale.toLocaleString("ko-KR")}원 → ${currentWholesale.toLocaleString("ko-KR")}원 (+${priceDiff.toLocaleString("ko-KR")}원) 인상되었습니다.`,
         );
       }
 
-      // 현재 쿠팡 판매가 기준 순마진 재계산
+      // 배송비 인상 감지(도매 배송비가 오르면 순마진도 바로 줄어든다)
+      const shippingDiff =
+        currentShippingFee !== null && shippingFee !== null
+          ? currentShippingFee - shippingFee
+          : null;
+      if (shippingDiff !== null && shippingDiff > 0) {
+        raise("price_up");
+        alerts.push(
+          `공급사 배송비가 ${shippingFee.toLocaleString("ko-KR")}원 → ${currentShippingFee.toLocaleString("ko-KR")}원 (+${shippingDiff.toLocaleString("ko-KR")}원) 인상되었습니다.`,
+        );
+      }
+
+      // 현재 쿠팡 판매가 기준 순마진 재계산 (배송비 미확인이면 계산하지 않음)
       let currentNetProfit = null;
       if (
         salePrice !== null &&
@@ -85,18 +111,37 @@ export async function checkMonitoredProducts(env = {}, items = [], options = {})
         salePrice > 0 &&
         currentWholesale !== null
       ) {
-        const fee = Math.round(salePrice * feeRate);
-        currentNetProfit = salePrice - fee - currentWholesale - shippingFee;
-        if (currentNetProfit <= 0) {
-          status = "margin_danger";
-          alerts.push(
-            `현재 판매가(${salePrice.toLocaleString("ko-KR")}원) 기준 역마진(${currentNetProfit.toLocaleString("ko-KR")}원) 위험입니다.`,
-          );
+        if (shippingFee === null) {
+          alerts.push("배송비가 미확인이라 순마진을 계산하지 않았습니다. 배송비를 확인해주세요.");
+        } else {
+          const fee = Math.round(salePrice * feeRate);
+          currentNetProfit = salePrice - fee - currentWholesale - shippingFee;
+          if (currentNetProfit <= 0) {
+            raise("margin_danger");
+            alerts.push(
+              `현재 판매가(${salePrice.toLocaleString("ko-KR")}원) 기준 역마진(${currentNetProfit.toLocaleString("ko-KR")}원) 위험입니다.`,
+            );
+          }
         }
       }
 
+      // 가격·재고·판매상태를 하나도 읽지 못했으면 정상(ok)으로 보지 않는다.
+      if (
+        status === "ok" &&
+        currentWholesale === null &&
+        inStock === null &&
+        inStock === undefined &&
+        stock === null &&
+        stock === undefined
+      ) {
+        raise("unknown");
+        alerts.push(
+          fresh.fetchWarning || "공급가·재고를 읽지 못해 상태를 판정할 수 없습니다.",
+        );
+      }
+
       if (alerts.length === 0 && fresh.fetchWarning) {
-        status = "unknown";
+        raise("unknown");
         alerts.push(fresh.fetchWarning);
       }
 
@@ -108,6 +153,8 @@ export async function checkMonitoredProducts(env = {}, items = [], options = {})
         prevWholesale,
         currentWholesale,
         priceDiff,
+        shippingFee,
+        currentShippingFee,
         salePrice,
         currentNetProfit,
         inStock,

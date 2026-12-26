@@ -171,6 +171,97 @@ export function normalizeMarketPrices(input, limit = 500) {
   return output;
 }
 
+/* ── 제주·도서(도서산간) 추가 배송비 상한 가드 ─────────────────────────────
+ * 도매꾹·도매매 상세의 `deli.feeExtra.jeju / islands`(제주·도서 추가비)는
+ * 쿠팡 무료배송(전국·도서산간 포함)으로 팔 때 판매자가 그대로 떠안는 비용이다.
+ * 도매의신 API 는 이 값을 제공하지 않는다(null=미확인).
+ * - 추가비가 상한(기본 5,000원)을 넘으면 사람 확인(review)으로 보류한다.
+ * - 최저가 기준 순마진에서 추가비를 뺀 금액이 0원 이하면 도서산간 주문마다
+ *   적자이므로 역마진처럼 차단한다.
+ * - 값을 모르면 추정하지 않고 '미확인(pending)'으로 둔다(기존 판정은 유지).
+ */
+
+/** 제주·도서 추가 배송비 전산 상한(원). */
+export const ISLAND_SURCHARGE_CAP = 5000;
+
+const won = (value) => Number(value).toLocaleString("ko-KR") + "원";
+
+function parseSurcharge(value) {
+  if (value === null || value === undefined || String(value).trim() === "") return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0 || num > MAX_MONEY) return null;
+  return Math.round(num);
+}
+
+/** 상품(또는 delivery 객체)에서 제주·도서 추가비를 읽는다. 모르면 null. */
+export function readIslandSurcharge(source) {
+  const src = source && typeof source === "object" ? source : {};
+  const delivery = src.delivery && typeof src.delivery === "object" ? src.delivery : src;
+  const jejuExtra = parseSurcharge(src.jejuExtra ?? delivery.jejuExtra);
+  const islandExtra = parseSurcharge(src.islandExtra ?? delivery.islandExtra);
+  if (jejuExtra === null && islandExtra === null) return null;
+  return { jejuExtra, islandExtra };
+}
+
+/**
+ * 제주·도서 추가 배송비가 마진을 잠식하는지 판정한다.
+ * netProfit 은 쿠팡 최저가 -100원 기준 순마진(없으면 null).
+ */
+export function assessIslandShipping(options = {}) {
+  const {
+    jejuExtra,
+    islandExtra,
+    netProfit = null,
+    cap = ISLAND_SURCHARGE_CAP,
+  } = options || {};
+  const jeju = parseSurcharge(jejuExtra);
+  const island = parseSurcharge(islandExtra);
+  const capValue = Number.isFinite(Number(cap)) && Number(cap) >= 0 ? Math.round(Number(cap)) : ISLAND_SURCHARGE_CAP;
+  if (jeju === null && island === null) {
+    return {
+      known: false,
+      jejuExtra: null,
+      islandExtra: null,
+      surcharge: null,
+      cap: capValue,
+      overCap: false,
+      netProfitAfterSurcharge: null,
+      lossOnIsland: false,
+      verdict: "unknown",
+      ok: true,
+      pending: true,
+      note: `제주·도서 추가 배송비 미확인(도매 상세에서 확인 필요 · 확인 시 상한 ${won(capValue)})`,
+    };
+  }
+  const surcharge = Math.max(jeju ?? 0, island ?? 0);
+  const overCap = surcharge > capValue;
+  const profit = Number.isFinite(Number(netProfit)) && netProfit !== null ? Number(netProfit) : null;
+  const netAfter = profit !== null ? profit - surcharge : null;
+  const lossOnIsland = netAfter !== null && netAfter <= 0;
+  const verdict = lossOnIsland ? "block" : overCap || netAfter === null ? "review" : "ok";
+  const signed = netAfter !== null ? `${netAfter > 0 ? "+" : netAfter < 0 ? "−" : ""}${won(Math.abs(netAfter))}` : "−";
+  return {
+    known: true,
+    jejuExtra: jeju,
+    islandExtra: island,
+    surcharge,
+    cap: capValue,
+    overCap,
+    netProfitAfterSurcharge: netAfter,
+    lossOnIsland,
+    verdict,
+    ok: verdict === "ok",
+    pending: false,
+    note: lossOnIsland
+      ? `제주·도서 추가비 ${won(surcharge)} 반영 시 최저가 기준 순마진 ${signed} → 도서산간 주문마다 역마진 자동 차단`
+      : overCap
+        ? `제주·도서 추가비 ${won(surcharge)} — 상한 ${won(capValue)} 초과 → 사람 확인`
+        : netAfter === null
+          ? `제주·도서 추가비 ${won(surcharge)}(상한 ${won(capValue)}) · 쿠팡 최저가를 입력하면 반영 순마진을 판정`
+          : `제주·도서 추가비 ${won(surcharge)}(상한 이내) · 반영 순마진 ${signed}`,
+  };
+}
+
 /**
  * 세금(부가세)·광고비·예상 반품비를 모두 반영한 실제 순이익 시뮬레이터.
  * - taxMode: "none" | "general" (일반과세자: (매출-매입-수수료)/11) | "simplified" (간이과세자: 소매업 1.5%)

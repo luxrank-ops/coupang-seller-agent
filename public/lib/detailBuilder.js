@@ -32,9 +32,9 @@ export function buildDetailHtml(options = {}) {
     includeShippingNotice = true,
     includeReturnNotice = true,
     includeKcNotice = false,
-    shippingNote = "평일 오후 2시 이전 주문 건은 당일 또는 익영업일 순차 출고됩니다. (공급사 재고 상황에 따라 1~2일 지연될 수 있습니다.)",
-    returnNote = "상품 수령 후 7일 이내 미개봉·미사용 상태에 한해 교환/반품이 가능합니다. 단순 변심 시 왕복 배송비가 발생합니다.",
-    kcNote = "본 상품은 관련 법령에 따른 안전 기준 및 인증 사항을 상품 상세 또는 라벨에서 확인하실 수 있습니다.",
+    shippingNote = "주문 전 상품 상세의 배송·출고 안내를 확인해 주세요. 공급사 재고 상황에 따라 출고가 1~2일 지연될 수 있습니다.",
+    returnNote = "상품 수령 후 7일 이내 미개봉·미사용 상태에 한해 단순 변심 교환·반품이 가능하며, 단순 변심 시 왕복 배송비가 발생합니다. 상품 하자·오배송의 경우 판매자가 반품비를 부담해 교환·반품을 도와드립니다.",
+    kcNote = "본 상품은 관련 법령에 따른 안전 기준 및 인증 대상 여부를 상품 상세 또는 라벨에서 확인하실 수 있습니다. 구매 전 인증 정보를 꼭 확인해 주세요.",
   } = options || {};
 
   const safeImages = (Array.isArray(imageUrls) ? imageUrls : [])

@@ -42,6 +42,11 @@ import {
   RegisterQueueDurableObject,
 } from "./registerQueue.js";
 import { getSnsMatch, getSnsTrends } from "./snsTrends.js";
+import {
+  buildPersuasiveDetail,
+  CLAIM_RULES_VERSION,
+  verifyCopy,
+} from "./copyEngine.js";
 
 // Durable Object 클래스는 워커 엔트리에서 export 해야 바인딩된다.
 export { RegisterQueueDurableObject };
@@ -57,11 +62,11 @@ const json = (body, status = 200, headers = {}) =>
     headers: { ...jsonHeaders, ...headers },
   });
 
-async function readJson(request) {
+async function readJson(request, maxLength = 16000) {
   if (!request.headers.get("Content-Type")?.includes("application/json"))
     throw new SourcingError("JSON 형식으로 요청해주세요.", 415);
   const text = await request.text();
-  if (text.length > 16000)
+  if (text.length > maxLength)
     throw new SourcingError("요청 데이터가 너무 큽니다.", 413);
   try {
     const body = JSON.parse(text);
@@ -209,6 +214,8 @@ export default {
         "/api/analyze-urls": "POST",
         "/api/monitor/check": "POST",
         "/api/generate-seo": "POST",
+        "/api/copy/verify": "POST",
+        "/api/copy/persuasive": "POST",
         "/api/register-product": "POST",
       };
       const method = routeMethods[url.pathname];
@@ -433,6 +440,44 @@ export default {
         const body = await readJson(request);
         const result = await checkMonitoredProducts(env, body.items || []);
         return json(result);
+      }
+
+      if (url.pathname === "/api/copy/verify") {
+        // 카피(상품명·소구점·상세 HTML) 검증만 조회한다 — 저장·전송 없음.
+        const body = await readJson(request, 60000);
+        const verification = verifyCopy(
+          {
+            productName: typeof body.productName === "string" ? body.productName : "",
+            sellingPoints: Array.isArray(body.sellingPoints) ? body.sellingPoints : [],
+            searchTags: Array.isArray(body.searchTags) ? body.searchTags : [],
+            optionNames: Array.isArray(body.optionNames) ? body.optionNames : [],
+            description: typeof body.description === "string" ? body.description : "",
+            detailHtml: typeof body.detailHtml === "string" ? body.detailHtml : "",
+            facts: body.facts,
+          },
+          typeof body.checkDisclosures === "boolean"
+            ? { checkDisclosures: body.checkDisclosures }
+            : {},
+        );
+        return json({
+          ok: true,
+          ...verification,
+          note:
+            verification.decision === "block"
+              ? "허위·과장·타사 상표·금지어 등 차단 표현이 있어 자동 등록할 수 없습니다."
+              : verification.decision === "review"
+                ? "검토가 필요한 표현·누락 고지가 있습니다. 사람이 확인하세요."
+                : "차단·검토 표현 없이 근거 기반 카피입니다.",
+        });
+      }
+
+      if (url.pathname === "/api/copy/persuasive") {
+        // 사실(facts)만으로 설득 상세 카피(상품명·소구점·상세 HTML)를 조립하고 자동 검수한다.
+        const body = await readJson(request, 60000);
+        if (typeof body.productName !== "string" || !body.productName.trim())
+          throw new SourcingError("상품명(productName)을 1자 이상 입력해주세요.", 400);
+        const result = buildPersuasiveDetail(body);
+        return json({ ok: true, ...result, rulesVersion: CLAIM_RULES_VERSION });
       }
 
       if (url.pathname === "/api/register-product") {
