@@ -1,7 +1,13 @@
 import { searchDomeggook, searchDomemae, SourcingError } from "./sourcing.js";
 import { getDomesinTrending } from "./domesin.js";
 import { calculateSafePrice } from "./margin.js";
-import { assessResaleMargin, normalizeMarketPrices } from "../public/lib/margin.js";
+import {
+  assessIslandShipping,
+  assessResaleMargin,
+  ISLAND_SURCHARGE_CAP,
+  normalizeMarketPrices,
+  readIslandSurcharge,
+} from "../public/lib/margin.js";
 
 /**
  * 판매 급등(인기 순위 상승) 상품 수집.
@@ -1141,6 +1147,13 @@ export function buildRegistrationQueue(products, options = {}) {
       marketPrice,
     });
     const highticket = assessHighticketTrack(product.wholesalePrice, marginAtLowest);
+    // 제주·도서 추가 배송비(있으면)를 최저가 기준 순마진에서 뺀다 — 도서산간 주문마다 적자면 차단.
+    const islandSource = readIslandSurcharge(product);
+    const island = assessIslandShipping({
+      jejuExtra: islandSource?.jejuExtra ?? null,
+      islandExtra: islandSource?.islandExtra ?? null,
+      netProfit: marginAtLowest?.netProfit ?? null,
+    });
     const stockQuantity = getStockQuantity(product);
     const outOfStock = product.inStock === false || stockQuantity === 0;
     const lowStock =
@@ -1225,9 +1238,16 @@ export function buildRegistrationQueue(products, options = {}) {
           ? `최저가 ${won(marginAtLowest.marketPrice)} → 판매가 ${won(marginAtLowest.salePrice)} · 순마진 ${marginAtLowest.netProfit > 0 ? "+" : "−"}${won(Math.abs(marginAtLowest.netProfit))} (${marginAtLowest.marginRate}%)${marginAtLowest.isLoss ? " → 역마진 자동 차단" : marginAtLowest.verdict === "thin" ? " → 마진 주의" : ""}`
           : "쿠팡 최저가를 입력하면 최저가 -100원 기준 순마진을 자동 판정합니다(미입력 시 등록 직전 WING에서 확인 필요)",
       },
+      {
+        key: "island_shipping",
+        label: `제주·도서 추가 배송비 상한(${won(ISLAND_SURCHARGE_CAP)})`,
+        ok: island.verdict === "ok",
+        pending: island.verdict === "unknown",
+        note: island.note,
+      },
     ];
     const failed = checks.filter((check) => !check.ok && !check.pending);
-    const lossBlocked = marginAtLowest?.isLoss === true;
+    const lossBlocked = marginAtLowest?.isLoss === true || island.lossOnIsland === true;
     const verdict = block.length > 0 || lossBlocked ? "block" : failed.length === 0 && marginAtLowest?.verdict !== "thin" ? "ready" : "review";
     // 하이티켓 트랙 통과: 모든 검수를 통과해 ready가 된 고단가(10만 원 초과) 후보만 표시한다.
     const track = verdict === "ready" && highticket.passed ? "highticket" : "standard";
@@ -1254,6 +1274,7 @@ export function buildRegistrationQueue(products, options = {}) {
       reviewWords: review,
       estimate,
       marginAtLowest,
+      island,
       marketPrice,
       checks,
       verdict,
@@ -1262,6 +1283,7 @@ export function buildRegistrationQueue(products, options = {}) {
       reasons: lossBlocked && marginAtLowest
         ? [
             `역마진 자동 차단: 최저가 ${won(marginAtLowest.marketPrice)} - 100원 = ${won(marginAtLowest.salePrice)}에서 순마진 ${marginAtLowest.netProfit > 0 ? "+" : "−"}${won(Math.abs(marginAtLowest.netProfit))}`,
+            ...(island.lossOnIsland ? [island.note] : []),
             ...failed.map((check) => `${check.label}: ${check.note}`),
           ]
         : failed.map((check) => `${check.label}: ${check.note}`),
@@ -1310,6 +1332,8 @@ export function buildRegistrationQueue(products, options = {}) {
     marginBlockedCount: evaluated.filter((item) => item.marginAtLowest?.isLoss)
       .length,
     lowStockCount: evaluated.filter((item) => item.lowStock).length,
+    islandReviewCount: evaluated.filter((item) => item.island?.verdict === "review").length,
+    islandBlockedCount: evaluated.filter((item) => item.island?.lossOnIsland).length,
     thinMarginCount: evaluated.filter(
       (item) => item.marginAtLowest?.verdict === "thin",
     ).length,
@@ -1329,6 +1353,7 @@ export function buildRegistrationQueue(products, options = {}) {
       "반품비 왕복 2만 원(전산 상한)을 감안해 공급가 10만 원 이하 위탁 상품을 우선한다.",
       "하이티켓 트랙: 공급가 10만 원 초과~25만 원 이하 상품은 실재고 확인·MOQ 1개·지재권/금지어(58종)·KC 검토(31종) 통과와 함께 왕복 반품비 2만 원을 뺀 최저가 기준 순마진이 2만 원 이상일 때만 ready로 허용한다. 공급가 25만 원 초과는 기존처럼 사람이 확인한다.",
       `소량 재고 사전 차단: 공급처 재고가 ${LOW_STOCK_THRESHOLD}개 미만(1~${LOW_STOCK_THRESHOLD - 1}개)으로 확인된 상품은 소량 재고 품절 위험으로 보고 ready가 아닌 review로 보류한다. 재고 0개·품절은 기존 실재고 검사에서 review, 재고 미확인 상품은 기존 실재고 확인 기준을 따른다.`,
+      `제주·도서 추가 배송비 상한: 도매 상세의 제주·도서 추가비가 ${won(ISLAND_SURCHARGE_CAP)}을 넘으면 review로 보류하고, 최저가 기준 순마진에서 추가비를 뺀 금액이 0원 이하면 도서산간 주문마다 적자이므로 자동 등록에서 차단한다. 추가비가 미확인(null)이면 추정하지 않고 사람 확인 항목으로 남긴다.`,
     ],
     nextStep:
       "이 큐는 피클 정기 액션이 브라우저로 WING에 등록할 때 후보·검수 근거로 쓴다. verdict=ready만 자동 등록 대상으로 삼고, review는 사용자 확인 후 등록한다.",

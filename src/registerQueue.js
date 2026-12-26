@@ -12,6 +12,7 @@ import {
   calculateSafePrice,
   DEFAULT_COUPANG_FEE_RATE,
 } from "../public/lib/margin.js";
+import { BANNED_WORDS, BRAND_WORDS, REVIEW_WORDS } from "./trending.js";
 
 export const QUEUE_SOURCES = ["domeggook", "domemae", "ownerclan", "domesin"];
 export const QUEUE_STATUSES = [
@@ -280,18 +281,29 @@ function profitFor(recommendedPrice, wholesalePrice, shippingFee) {
   return recommendedPrice - fee - (wholesalePrice + shippingFee);
 }
 
+function keywordHits(text, words) {
+  const lowered = String(text || "").toLocaleLowerCase("ko-KR");
+  if (!lowered) return [];
+  return words.filter((word) => lowered.includes(word.toLocaleLowerCase("ko-KR")));
+}
+
 function buildWarnings(input) {
   const warnings = [];
+  const lowStock =
+    input.stock !== null && input.stock > 0 && input.stock < LOW_STOCK_THRESHOLD;
   if (input.stock === null) warnings.push("재고 미확인");
   else if (input.stock === 0) warnings.push("품절(재고 0)");
-  else if (input.stock < LOW_STOCK_THRESHOLD) warnings.push(`소량 재고(${input.stock}개)`);
+  else if (lowStock) warnings.push(`소량 재고(${input.stock}개)`);
   if (input.minOrder === null) warnings.push("최소주문수량 미확인");
+  else if (input.minOrder > 1)
+    warnings.push(`최소주문 ${input.minOrder}개(1개 주문 불가)`);
   if (input.shippingFee === null) warnings.push("배송비 미확인");
   const kc =
     input.kcRequired === true ||
     input.kcCheck === true ||
     input.needsKcCheck === true ||
-    Boolean(input.kcFlag);
+    Boolean(input.kcFlag) ||
+    (Array.isArray(input.reviewWords) && input.reviewWords.length > 0);
   if (kc) warnings.push("KC 인증 확인 필요");
   const supplied = Array.isArray(input.warnings) ? input.warnings : [];
   for (const entry of supplied) {
@@ -301,7 +313,9 @@ function buildWarnings(input) {
   const requiresHold =
     input.stock === null ||
     input.stock === 0 ||
+    lowStock ||
     input.minOrder === null ||
+    input.minOrder > 1 ||
     input.shippingFee === null ||
     kc;
   return { warnings, requiresHold };
@@ -436,6 +450,19 @@ export async function enqueueRegisterItem(env, body = {}, now = new Date()) {
     max: 300,
   });
   const note = parseText(body.note, "메모(note)", { max: 500 });
+  // ── 강제 안전 가드 0: 지재권(브랜드·캐릭터)·금지품목 키워드는 대기열에 담지 않는다 ──
+  const blockedTitleWords = keywordHits(`${title} ${displayTitle}`, [
+    ...BRAND_WORDS,
+    ...BANNED_WORDS,
+  ]);
+  if (blockedTitleWords.length)
+    throw new QueueError(
+      `지재권·금지어(${blockedTitleWords.join(", ")})가 제목에 있어 등록 대기열에 담을 수 없습니다.`,
+      400,
+      "BLOCKED_KEYWORD",
+      { words: blockedTitleWords },
+    );
+  const reviewTitleWords = keywordHits(`${title} ${displayTitle}`, REVIEW_WORDS);
   const originTag = QUEUE_ORIGIN_TAGS.includes(body.originTag)
     ? body.originTag
     : "search";
@@ -487,6 +514,7 @@ export async function enqueueRegisterItem(env, body = {}, now = new Date()) {
     stock,
     minOrder,
     shippingFee,
+    reviewWords: reviewTitleWords,
     kcRequired: body.kcRequired,
     kcCheck: body.kcCheck,
     needsKcCheck: body.needsKcCheck,
@@ -511,6 +539,13 @@ export async function enqueueRegisterItem(env, body = {}, now = new Date()) {
   });
   if (expectedProfit === null)
     expectedProfit = profitFor(recommendedPrice, wholesalePrice, shippingFee);
+  if (expectedProfit !== null && expectedProfit <= 0)
+    throw new QueueError(
+      `권장 판매가 ${recommendedPrice.toLocaleString("ko-KR")}원에서 예상 이익 ${expectedProfit.toLocaleString("ko-KR")}원(역마진)이라 등록 대기열에 담을 수 없습니다.`,
+      400,
+      "LOSS_BLOCKED",
+      { recommendedPrice, expectedProfit },
+    );
 
   const at = now.toISOString();
   const status = requiresHold ? "hold" : "queued";
@@ -641,6 +676,14 @@ export async function patchRegisterItem(env, id, body = {}, now = new Date()) {
       changes.push("expectedProfit");
     }
   }
+  // 판매가·이익이 바뀌어 역마진(0원 이하)이 되면 저장하지 않는다.
+  if (item.expectedProfit !== null && item.expectedProfit <= 0)
+    throw new QueueError(
+      `권장 판매가 ${Number(item.recommendedPrice).toLocaleString("ko-KR")}원에서 예상 이익 ${item.expectedProfit.toLocaleString("ko-KR")}원(역마진)이라 저장할 수 없습니다.`,
+      400,
+      "LOSS_BLOCKED",
+      { recommendedPrice: item.recommendedPrice, expectedProfit: item.expectedProfit },
+    );
   if (body.originTag !== undefined) {
     if (!QUEUE_ORIGIN_TAGS.includes(body.originTag))
       throw new QueueError("허용되지 않은 유입 경로입니다.", 400, "INVALID_ORIGIN", {

@@ -1,4 +1,5 @@
 import { SourcingError } from "./sourcing.js";
+import { analyzeClaim, guardGeneratedCopy } from "./copyEngine.js";
 
 function escapeHtml(value) {
   return String(value).replace(
@@ -24,14 +25,23 @@ function templateSeo(info) {
         .filter((word) => word.length >= 2),
     ),
   ].slice(0, 20);
-  return {
+  // 공급사 설명을 그대로 소구점으로 쓰면 허위·과장 문구가 그대로 복사된다 → 차단 표현이 있으면 버린다.
+  const rawDescription = String(info.description || "");
+  const descriptionFlagged = analyzeClaim(rawDescription).some((v) => v.severity === "block");
+  const safeDescription = descriptionFlagged ? "" : rawDescription;
+  const result = {
     productName: info.name,
     searchTags: tags,
-    sellingPoints: info.description
-      ? [info.description.slice(0, 300)]
+    sellingPoints: safeDescription
+      ? [safeDescription.slice(0, 300)]
       : ["공급사 상품의 소재·규격·구성품을 확인한 뒤 특징을 작성해주세요."],
-    detailHtml: `<div><h2>${escapeHtml(info.name)}</h2><p>${escapeHtml(info.description || "공급사에서 확인한 상품 정보를 입력해주세요.")}</p></div>`,
+    detailHtml: `<div><h2>${escapeHtml(info.name)}</h2><p>${escapeHtml(safeDescription || "공급사에서 확인한 상품 정보를 입력해주세요.")}</p></div>`,
   };
+  return (() => {
+    const guarded = guardGeneratedCopy(result, [], info.name);
+    guarded.claims.flaggedSource = descriptionFlagged ? ["description"] : [];
+    return guarded;
+  })();
 }
 
 // 무료 티어 모델은 혼잡(503)·할당량(429)으로 일시 실패하므로 예비 모델까지 순차 시도한다.
@@ -47,7 +57,7 @@ function geminiModelChain(env) {
   return [primary, ...GEMINI_FALLBACK_MODELS.filter((m) => m !== primary)];
 }
 
-function pickResult(provider, data) {
+function pickResult(provider, data, info = {}) {
   const text =
     provider === "gemini"
       ? data.candidates?.[0]?.content?.parts?.[0]?.text
@@ -70,7 +80,7 @@ function pickResult(provider, data) {
     !Array.isArray(parsed.sellingPoints)
   )
     throw new Error("shape");
-  return {
+  const result = {
     productName: parsed.productName.slice(0, 200),
     searchTags: parsed.searchTags
       .filter((tag) => typeof tag === "string")
@@ -81,6 +91,8 @@ function pickResult(provider, data) {
       .slice(0, 3)
       .map((point) => point.slice(0, 500)),
   };
+  // AI 출력도 금지어·허위·과장·타사 상표 검증기를 거친다(차단 문장 제거·상품명 원복).
+  return guardGeneratedCopy(result, [], String(info?.name || ""));
 }
 
 async function callGemini(model, info, env, fetcher) {
@@ -116,7 +128,7 @@ async function callGemini(model, info, env, fetcher) {
     error.status = response.status;
     throw error;
   }
-  return pickResult("gemini", await response.json());
+  return pickResult("gemini", await response.json(), info);
 }
 
 async function callOpenai(info, env, fetcher) {
@@ -138,7 +150,7 @@ async function callOpenai(info, env, fetcher) {
     }),
   });
   if (!response.ok) throw new Error("openai HTTP " + response.status);
-  return pickResult("openai", await response.json());
+  return pickResult("openai", await response.json(), info);
 }
 
 export async function generateProductSeo(info, env, fetcher = fetch) {
@@ -167,10 +179,19 @@ export async function generateProductSeo(info, env, fetcher = fetch) {
     if (Date.now() > deadline) break;
     try {
       const result = await attempt();
+      const claims = result?.claims;
+      const claimNote = claims
+        ? claims.decision === "block"
+          ? " AI 출력 일부에서 차단 표현이 감지되어 해당 문구를 제거했거나 사람 확인이 필요합니다."
+          : claims.decision === "review"
+            ? " AI 출력에 검토가 필요한 표현이 있습니다."
+            : ""
+        : "";
       return {
         result,
         mode: "ai",
-        note: "AI 초안입니다. 상품명·표현·인증·권리를 직접 검토하세요.",
+        note:
+          "AI 초안입니다. 상품명·표현·인증·권리를 직접 검토하세요." + claimNote,
       };
     } catch (error) {
       cause = error;

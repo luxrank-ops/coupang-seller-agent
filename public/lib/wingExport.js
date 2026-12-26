@@ -38,9 +38,14 @@ export function buildWingBulkCsv(items = []) {
       Number(item.salePrice) > 0
         ? Math.round(Number(item.salePrice))
         : Number(item.margin?.salePrice) || "";
-    const originalPrice = baseSalePrice
-      ? Math.round(Number(baseSalePrice) * 1.15 / 100) * 100
-      : "";
+    // 할인율기준가: 실제로 입력된 기준가가 있을 때만 채운다. 판매가×1.15 같은
+    // 가공 기준가를 넣으면 근거 없는 할인율 표시가 되어 표시광고 제재 위험이 있다.
+    const originalPrice =
+      Number(item.originalPrice) > 0
+        ? Math.round(Number(item.originalPrice))
+        : "";
+    const baseWholesale =
+      Number(item.wholesalePrice) > 0 ? Number(item.wholesalePrice) : null;
     const tags = Array.isArray(item.searchTags)
       ? item.searchTags.slice(0, 20).join(",")
       : "";
@@ -52,16 +57,27 @@ export function buildWingBulkCsv(items = []) {
               name: "단일상품",
               wholesalePrice: item.wholesalePrice ?? "",
               salePrice: baseSalePrice,
-              stock: item.stock ?? 999,
+              stock: item.stock ?? "",
             },
           ];
 
     for (const opt of options) {
+      const optWholesale = Number(opt.wholesalePrice);
+      const explicitOptSale =
+        Number(opt.salePrice) > 0 ? Math.round(Number(opt.salePrice)) : null;
+      // 옵션 공급가가 기본 상품보다 비싼데 옵션 판매가가 없으면, 기본 판매가를 그대로
+      // 쓰지 않고 비워 둔다(옵션 원가가 더 높은데 헐값으로 내보내는 것을 막는다).
       const optSale =
-        Number(opt.salePrice) > 0 ? Math.round(Number(opt.salePrice)) : baseSalePrice;
-      const optOrig = optSale
-        ? Math.round((Number(optSale) * 1.15) / 100) * 100
-        : originalPrice;
+        explicitOptSale !== null
+          ? explicitOptSale
+          : baseSalePrice &&
+              !(Number.isFinite(optWholesale) && baseWholesale !== null && optWholesale > baseWholesale)
+            ? baseSalePrice
+            : "";
+      const optOrig =
+        optSale && Number(item.originalPrice) > 0
+          ? Math.round(Number(item.originalPrice))
+          : originalPrice;
       const row = [
         item.displayCategoryCode || "",
         item.name,
@@ -69,10 +85,11 @@ export function buildWingBulkCsv(items = []) {
         optSale,
         optOrig,
         opt.wholesalePrice ?? item.wholesalePrice ?? "",
-        item.shippingFee ?? 3000,
-        item.outboundShippingTimeDay ?? 2,
-        item.returnCharge ?? 5000,
-        opt.stock ?? item.stock ?? 999,
+        // 미확인 배송비·반품비·출고일·재고를 3,000원·5,000원·2일·999개로 만들지 않는다.
+        item.shippingFee ?? "",
+        item.outboundShippingTimeDay ?? "",
+        item.returnCharge ?? "",
+        opt.stock ?? item.stock ?? "",
         item.imageUrl || "",
         item.detailHtml || item.description || item.name,
         tags,
