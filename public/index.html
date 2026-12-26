@@ -71,6 +71,9 @@
         <button class="nav-item" data-view="agents">
           <span data-icon="bot"></span>AI 운영팀<span class="nav-new">4팀</span>
         </button>
+        <button class="nav-item" data-view="profitlab">
+          <span data-icon="calculator"></span>수익 연구소<span class="nav-new">PRO</span>
+        </button>
         <button class="nav-item" data-view="favorites">
           <span data-icon="heart"></span>관심 상품<span
             class="nav-count"
@@ -1025,6 +1028,91 @@
             액션(07:00·08:30)이 수행하며, 서버가 확인하지 못한 값은
             ‘미점검’으로 표시합니다.
           </p>
+        </section>
+
+        <section id="profitLabView" hidden aria-labelledby="profitLabHeading">
+          <div class="onestop-hero">
+            <div class="eyebrow"><span class="eyebrow-line"></span>PROFIT LAB</div>
+            <h1 id="profitLabHeading">수익 연구소<span class="accent-dot">.</span></h1>
+            <p class="onestop-subtitle">
+              부가세·수수료 부가세·광고비·반품까지 넣은 진짜 순이익, 최저가 대응 가격, 묶음 구성,
+              건강기능식품 금지 표현 검사, 상위 AI 등록 패키지, 공급사 최저 원가, 정산 CSV 분석을 한곳에서.
+            </p>
+          </div>
+          <div class="lab-grid">
+            <article class="lab-card lab-wide" aria-labelledby="labActionsHeading">
+              <header><h2 id="labActionsHeading">오늘 할 일</h2>
+                <button type="button" id="labActionsRefresh" class="button button-secondary">새로고침</button></header>
+              <p id="labActionsStatus" class="lab-status" role="status"></p>
+              <ul id="labActions" class="lab-actions"></ul>
+            </article>
+
+            <article class="lab-card" aria-labelledby="labProfitHeading">
+              <header><h2 id="labProfitHeading">실질 손익 · 가격 전략</h2></header>
+              <form id="labProfitForm" class="lab-form">
+                <label>상품명<input id="labName" type="text" maxlength="160" placeholder="예: 루테인 지아잔틴 30캡슐"></label>
+                <label>카테고리<input id="labCategory" type="text" maxlength="100" placeholder="예: 영양제 / 자동차용품"></label>
+                <label>공급가(원)<input id="labWholesale" type="number" min="0" required></label>
+                <label>공급 배송비(원)<input id="labShipping" type="number" min="0" value="3000"></label>
+                <label>내 판매가(선택)<input id="labSale" type="number" min="0"></label>
+                <label>쿠팡 경쟁 최저가(선택)<input id="labCompetitor" type="number" min="0"></label>
+                <label>수수료율 %(비우면 카테고리 추정)<input id="labFee" type="number" min="0" max="30" step="0.1"></label>
+                <label>광고비 % (매출 대비)<input id="labAd" type="number" min="0" max="90" step="0.5" value="10"></label>
+                <label>반품률 %<input id="labReturn" type="number" min="0" max="90" step="0.5" value="3"></label>
+                <label>반품 1건 비용(원)<input id="labReturnCost" type="number" min="0" value="6000"></label>
+                <label>포장·기타(원)<input id="labPack" type="number" min="0" value="0"></label>
+                <label>과세 유형<select id="labVat"><option value="general">일반과세자(부가세 반영)</option><option value="none">부가세 제외</option></select></label>
+                <label>목표 순마진 %<input id="labTarget" type="number" min="0" max="80" value="20"></label>
+                <label>최소 순마진 %<input id="labMin" type="number" min="0" max="80" value="8"></label>
+                <label>월 목표 순이익(원)<input id="labGoal" type="number" min="0" placeholder="예: 3000000"></label>
+                <button type="submit" class="button button-primary">계산하기</button>
+              </form>
+              <p id="labProfitStatus" class="lab-status" role="status"></p>
+              <div id="labProfitResult" class="lab-result"></div>
+            </article>
+
+            <article class="lab-card" aria-labelledby="labListingHeading">
+              <header><h2 id="labListingHeading">규정 검사 · AI 등록 패키지</h2></header>
+              <label class="lab-block">상품명<input id="labTitle" type="text" maxlength="200" placeholder="등록할 상품명"></label>
+              <label class="lab-block">공급사 상세 설명(사실 정보)<textarea id="labDesc" rows="5" maxlength="3000" placeholder="함량·구성·인정 기능성 문구 등 공급사 자료"></textarea></label>
+              <div class="lab-buttons">
+                <button type="button" id="labComplianceBtn" class="button button-secondary">금지 표현 검사</button>
+                <button type="button" id="labPackBtn" class="button button-primary">AI 등록 패키지 만들기</button>
+              </div>
+              <div id="labComplianceResult" class="lab-result"></div>
+              <p id="labPackStatus" class="lab-status" role="status"></p>
+              <div id="labPackResult" class="lab-result"></div>
+            </article>
+
+            <article class="lab-card" aria-labelledby="labSupplierHeading">
+              <header><h2 id="labSupplierHeading">공급사 최저 원가 찾기</h2></header>
+              <form id="labSupplierForm" class="lab-inline">
+                <input id="labSupplierQ" type="search" maxlength="100" placeholder="상품 키워드(규격 포함 권장)" aria-label="공급사 비교 검색어">
+                <button type="submit" class="button button-primary">비교</button>
+              </form>
+              <p id="labSupplierStatus" class="lab-status" role="status"></p>
+              <div id="labSupplierResult" class="lab-result"></div>
+            </article>
+
+            <article class="lab-card" aria-labelledby="labCsvHeading">
+              <header><h2 id="labCsvHeading">정산 CSV · 상품 ABC 분석</h2></header>
+              <label class="lab-block">WING 판매/정산 CSV<input id="labCsv" type="file" accept=".csv,text/csv"></label>
+              <label class="lab-block">상품코드(또는 상품명),개당 원가,개당 배송비 — 한 줄에 하나<textarea id="labCosts" rows="4" placeholder="A123,8000,3000"></textarea></label>
+              <button type="button" id="labCsvBtn" class="button button-primary">분석하기</button>
+              <p id="labCsvStatus" class="lab-status" role="status"></p>
+              <div id="labCsvResult" class="lab-result"></div>
+            </article>
+
+            <article class="lab-card" aria-labelledby="labTokenHeading">
+              <header><h2 id="labTokenHeading">접근 토큰</h2></header>
+              <p class="lab-note">서버에 APP_ADMIN_TOKEN을 설정했다면 같은 값을 넣으세요. 이 브라우저에만 저장됩니다.</p>
+              <div class="lab-inline">
+                <input id="labToken" type="password" autocomplete="off" aria-label="관리자 토큰">
+                <button type="button" id="labTokenSave" class="button button-secondary">저장</button>
+              </div>
+              <p id="labTokenStatus" class="lab-status" role="status"></p>
+            </article>
+          </div>
         </section>
 
         <section id="prepareView" hidden aria-labelledby="prepareHeading">

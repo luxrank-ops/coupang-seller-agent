@@ -28,6 +28,9 @@ import {
 import { recommendCoupangCategory } from "./lib/categories.js";
 import { buildDetailHtml } from "./lib/detailBuilder.js";
 import { buildWingBulkCsv } from "./lib/wingExport.js";
+import { installTokenFetch, showProfitLab } from "./profitLab.js";
+
+installTokenFetch();
 import { CSV_TEMPLATE, importCsv, exportProducts } from "./lib/csv.js";
 import { icon, hydrateIcons } from "./lib/icons.js";
 import { productVisual, illustration } from "./lib/illustrations.js";
@@ -82,7 +85,7 @@ try {
 const saved = loadWorkspace(browserStorage);
 const urlParams = new URLSearchParams(location.search);
 const state = {
-  view: ["favorites", "preparation", "agents", "registerqueue", "trending", "sns"].includes(
+  view: ["favorites", "preparation", "agents", "registerqueue", "trending", "sns", "profitlab"].includes(
     location.hash.slice(1),
   )
     ? location.hash.slice(1)
@@ -667,6 +670,7 @@ function setView(view, initial = false) {
       "favorites",
       "preparation",
       "agents",
+      "profitlab",
     ].includes(view)
   )
     return;
@@ -695,6 +699,7 @@ function setView(view, initial = false) {
     favorites: "관심 상품",
     preparation: "판매 준비",
     agents: "AI 운영팀",
+    profitlab: "수익 연구소",
   }[view];
   document.title = $("pageLabel").textContent + " · 쿠팡 셀러 AI 비서";
   $("catalogView").hidden =
@@ -704,7 +709,9 @@ function setView(view, initial = false) {
     view === "registerqueue" ||
     view === "agents" ||
     view === "onestop" ||
-    view === "monitor";
+    view === "monitor" ||
+    view === "profitlab";
+  $("profitLabView").hidden = view !== "profitlab";
   $("oneStopView").hidden = view !== "onestop";
   $("monitorView").hidden = view !== "monitor";
   $("trendingView").hidden = view !== "trending";
@@ -720,10 +727,12 @@ function setView(view, initial = false) {
     view === "agents" ||
     view === "registerqueue" ||
     view === "onestop" ||
-    view === "monitor";
+    view === "monitor" ||
+    view === "profitlab";
   renderBadges();
   renderSources();
-  if (view === "preparation") renderPreparation();
+  if (view === "profitlab") showProfitLab();
+  else if (view === "preparation") renderPreparation();
   else if (view === "onestop") {
     /* URL 원스톱 화면은 사용자 입력을 기다린다. */
   } else if (view === "monitor") {

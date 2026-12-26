@@ -1,6 +1,6 @@
 {
   "name": "coupang-seller-agent",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "Cloudflare Workers 기반 쿠팡 셀러 상품 소싱·비교·판매 준비 도구",
