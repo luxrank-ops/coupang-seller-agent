@@ -13,6 +13,7 @@ export const COLUMN_ALIASES = {
   settlement: ["정산금액", "정산예정금액", "지급예정금액", "정산액", "settlement"],
   fee: ["판매수수료", "수수료", "fee"],
   returnQty: ["반품수량", "취소수량", "returns"],
+  orderId: ["주문번호", "주문ID", "orderId"],
 };
 
 function findColumn(headers, aliases) {
@@ -55,12 +56,21 @@ export function aggregateSettlement(text) {
     g.quantity += cols.quantity >= 0 ? toNumber(row[cols.quantity]) : 1;
     g.returns += cols.returnQty >= 0 ? toNumber(row[cols.returnQty]) : 0;
     g.sales += cols.sales >= 0 ? toNumber(row[cols.sales]) : 0;
-    g.settlement += cols.settlement >= 0 ? toNumber(row[cols.settlement]) : 0;
+    // 정산금액 칸이 비어 있는 행은 판매금액-수수료로 대신한다(0원 처리 방지).
+    const rowSales = cols.sales >= 0 ? toNumber(row[cols.sales]) : 0;
+    const rowFee = cols.fee >= 0 ? toNumber(row[cols.fee]) : 0;
+    const rawSettlement = cols.settlement >= 0 ? String(row[cols.settlement] ?? "").trim() : "";
+    g.settlement += rawSettlement ? toNumber(rawSettlement) : rowSales - rowFee;
+    if (cols.orderId >= 0) {
+      const orderId = String(row[cols.orderId] ?? "").trim();
+      if (orderId) (g.orderIds ||= new Set()).add(orderId);
+    }
     g.fee += cols.fee >= 0 ? toNumber(row[cols.fee]) : 0;
     g.rows += 1;
     groups.set(key, g);
   }
-  return { ok: true, skus: [...groups.values()], columns: cols, hasSettlement: cols.settlement >= 0 };
+  const skus = [...groups.values()].map(({ orderIds, ...g }) => ({ ...g, orderCount: orderIds ? orderIds.size : null }));
+  return { ok: true, skus, columns: cols, hasSettlement: cols.settlement >= 0 };
 }
 
 /**
@@ -75,7 +85,9 @@ export function reconcileSettlement(aggregate, costs = {}) {
     const payout = aggregate.hasSettlement ? g.settlement : g.sales - g.fee;
     if (!cost || !Number.isFinite(Number(cost.unitCost)))
       return { ...g, netQty, payout, profit: null, status: "REVIEW" };
-    const purchase = Number(cost.unitCost) * netQty + (Number(cost.shippingPerOrder) || 0) * netQty;
+    // 배송비는 '주문당' 비용이므로 주문번호 수(없으면 순판매수량)에 곱한다.
+    const orders = g.orderCount || netQty;
+    const purchase = Number(cost.unitCost) * netQty + (Number(cost.shippingPerOrder) || 0) * orders;
     const profit = Math.round(payout - purchase - (Number(cost.extra) || 0));
     return { ...g, netQty, payout, profit, status: profit > 0 ? "PROFIT" : "LOSS" };
   });
@@ -102,4 +114,26 @@ export function classifySkus(list = []) {
     else action = "정리 후보(노출만 차지)";
     return { ...s, grade, returnRate: Number((returnRate * 100).toFixed(1)), action };
   });
+}
+
+/**
+ * 원가표 텍스트 → { [SKU]: { unitCost, shippingPerOrder } }.
+ * 탭 구분이면 숫자 안의 천단위 쉼표를 허용하고, 쉼표 구분이면 "SKU,원가,배송비"만 받는다.
+ * 원가가 비었거나 숫자가 아니면 넣지 않는다(→ REVIEW, 0원으로 추정하지 않음).
+ */
+export function parseCostTable(text) {
+  const costs = {};
+  const money = (v) => {
+    const s = String(v ?? "").replace(/[,\s원]/g, "");
+    return s && Number.isFinite(Number(s)) ? Number(s) : null;
+  };
+  for (const line of String(text || "").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.includes("\t") ? line.split("\t") : line.split(",");
+    if (!line.includes("\t") && parts.length > 3) continue; // 1,200 같은 모호한 쉼표 입력은 건너뜀
+    const [key, cost, ship] = parts.map((s) => s.trim());
+    const unitCost = money(cost);
+    if (key && unitCost !== null && unitCost >= 0) costs[key] = { unitCost, shippingPerOrder: money(ship) ?? 0 };
+  }
+  return costs;
 }

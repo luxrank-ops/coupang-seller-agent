@@ -14,6 +14,14 @@ import { buildDailyActions } from "../public/lib/opportunity.js";
 import { calculateUnitEconomics, feeRateForCategory } from "../public/lib/profit.js";
 
 export const MONITOR_META_KEY = "autopilot-monitor";
+const BLOCKING_STATUSES = new Set(["out_of_stock", "margin_danger"]);
+export const DEFAULT_NOTICES = [
+  "품명 및 모델명",
+  "인증/허가 사항",
+  "제조국(원산지)",
+  "제조자(수입자)",
+  "소비자상담 관련 전화번호",
+].map((detailName) => ({ categoryName: "기타 재화", detailName, content: "상품 상세페이지 참조" }));
 const MAX_PER_RUN = 15;
 const STATUS_PRIORITY = { registered: 0, approved: 1, queued: 2, hold: 3 };
 
@@ -108,18 +116,30 @@ export async function getDailyActions(env = {}) {
 export async function listWingJobs(env = {}) {
   const queue = await listRegisterQueue(env, { status: "approved", limit: 50, sort: "oldest" });
   const jobs = [];
+  // 마지막 오토파일럿 점검에서 품절·역마진·판매중지로 나온 상품은 내보내지 않는다.
+  const snapshot = await readQueueMeta(env, MONITOR_META_KEY).catch(() => null);
+  const flagged = snapshot?.resultsById || {};
+  const skipped = [];
   for (const item of queue.items) {
+    const shippingFee = item.shippingFee ?? 3000; // 점검 로직과 같은 기본값(미상 = 3,000원)
     const econ =
-      item.recommendedPrice && item.wholesalePrice
+      Number(item.recommendedPrice) > 0 && Number(item.wholesalePrice) > 0
         ? calculateUnitEconomics({
             salePrice: item.recommendedPrice,
             wholesalePrice: item.wholesalePrice,
-            shippingFee: item.shippingFee ?? 0,
+            shippingFee,
             coupangFeeRate: feeRateForCategory(item.category || item.title),
           })
         : null;
-    // 마지막 안전장치: 부가세 포함 역마진이면 작업으로 내보내지 않는다.
-    if (econ && econ.netProfit <= 0) continue;
+    // 마지막 안전장치(fail-closed): 손익을 계산할 수 없거나 부가세 포함 역마진이면 내보내지 않는다.
+    if (!econ || !Number.isFinite(econ.netProfit) || econ.netProfit <= 0) {
+      skipped.push({ id: item.id, reason: econ ? "LOSS" : "MARGIN_UNKNOWN" });
+      continue;
+    }
+    if (BLOCKING_STATUSES.has(flagged[item.id]?.status)) {
+      skipped.push({ id: item.id, reason: "MONITOR_ALERT" });
+      continue;
+    }
     jobs.push({
       id: item.id,
       source: item.source,
@@ -127,20 +147,26 @@ export async function listWingJobs(env = {}) {
       title: item.displayTitle || item.title,
       salePrice: item.recommendedPrice,
       wholesalePrice: item.wholesalePrice,
-      shippingFee: item.shippingFee,
+      shippingFee,
       imageUrl: item.imageUrl,
+      // 고시정보는 상품마다 사람이 확인해야 하지만, 비어 있으면 브리지가 아예 등록을 못 하므로
+      // '기타 재화 / 상세페이지 참조' 기본값을 붙이고 noticesDefaulted로 표시한다.
+      notices: Array.isArray(item.notices) && item.notices.length ? item.notices : DEFAULT_NOTICES,
+      noticesDefaulted: !(Array.isArray(item.notices) && item.notices.length),
       sourceUrl: item.sourceUrl,
       category: item.category,
       netProfit: econ?.netProfit ?? null,
     });
   }
-  return { ok: true, jobs, count: jobs.length };
+  return { ok: true, jobs, count: jobs.length, skipped };
 }
 
 export async function reportWingJob(env = {}, body = {}) {
   const id = String(body.id || "").trim();
   if (!id) return { ok: false, status: 400, error: "id가 필요합니다." };
   if (body.ok === true) {
+    if (!String(body.wingProductId ?? "").trim())
+      return { ok: false, status: 400, error: "등록 성공 보고에는 wingProductId가 필요합니다." };
     const result = await patchRegisterItem(env, id, {
       status: "registered",
       wingProductId: body.wingProductId,

@@ -2,6 +2,15 @@
 
 Cloudflare Workers 기반의 상품 탐색·비교·판매 준비 앱입니다. 도매몰별 검색 바로가기와 공급사 CSV를 이용해 판매할 상품을 고를 수 있습니다. 쿠팡 공식 서비스가 아닙니다.
 
+## v2.1 (Arena 2차 심층 점검·오픈소스 장착)
+
+- Claude Opus 5.6 · GPT-6.3 Astra로 전체 소스를 파일 단위로 점검하고, 재현된 버그만 수정·회귀 테스트(`tests/unit/arenaUltra2.test.js`).
+- 주요 수정: WING 페이로드에 노출카테고리 코드 누락·5자리 코드 거절·HTTP 200 `code:ERROR`를 성공 처리·UTC 판매시각, WING 브리지 고시정보 누락으로 전건 실패·보고 실패 시 중복 등록, 급등 순위 스냅샷이 `{}`로 저장돼 순위 변화가 사라짐, 판매 준비함 담기 TypeError, SNS 직접 검색 ReferenceError, 역마진 안전장치 fail-open(손익 계산 불가·배송비 0원 가정), 규정 검사 오탐(룸미러·미러리스·Best), SNS 키워드 오탐(크리스마스트리·스테인리스·플리스), 정산 CSV 배송비·빈 정산금액·원가표 쉼표, 대기열 목록 비인증 조회.
+- 오픈소스 장착:
+  - [valibot](https://github.com/open-circle/valibot) (MIT) — 요청 본문 검증(`src/schemas.js`). zod 대비 모듈식이라 Workers 번들 증가가 작음.
+  - [fastest-levenshtein](https://github.com/ka-weihe/fastest-levenshtein) (MIT, `public/lib/vendor/`에 원본 그대로 벤더링) — 한글 자모 분해 + 편집거리로 공급사 동일 상품 판정(띄어쓰기·오탈자 흡수).
+- WING 브리지는 등록 성공 건을 `wing-done.jsonl`(환경변수 `WING_DONE_LOG`)에 남겨 재실행 시 중복 등록하지 않는다.
+
 ## v2.0 Arena Ultra (수익 연구소·오토파일럿·보안 강화)
 
 Arena API 상위 모델(Claude Opus 5.6·GPT-6.3 Astra)의 업그레이드 제안·코드 리뷰를 반영했습니다.

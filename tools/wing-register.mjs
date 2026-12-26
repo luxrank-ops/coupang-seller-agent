@@ -17,6 +17,7 @@
  */
 import { createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 
 const GATEWAY = "https://api-gateway.coupang.com";
 const PATH = "/v2/providers/seller_api/apis/api/v1/marketplace/seller-products";
@@ -173,4 +174,5 @@ async function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+// Windows·공백·한글 경로에서도 직접 실행을 인식하도록 pathToFileURL로 비교한다.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

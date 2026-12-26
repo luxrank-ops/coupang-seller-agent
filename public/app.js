@@ -1794,7 +1794,7 @@ function snsDirectSearch() {
     $("snsInput")?.focus();
     return;
   }
-  const match = visibleSnsItems().find(
+  const match = snsVisibleItems().find(
     (item) => item.keyword.toLocaleLowerCase("ko-KR") === kw.toLocaleLowerCase("ko-KR"),
   );
   snsSearchFor(kw, { rank: match?.rank || null });
@@ -2934,6 +2934,8 @@ function registrationInput() {
 }
 
 async function registerToWing() {
+  // 진행 중 재클릭(더블클릭)으로 같은 상품이 두 번 등록되지 않게 막는다.
+  if (state.registerLoading) return;
   if (!$("editName").reportValidity()) return;
   if (blockLossRegistration()) return;
   flushDraft();
@@ -4068,7 +4070,7 @@ $("oneStopAddToPrepBtn")?.addEventListener("click", () => {
       product,
       ...state.imported.filter((item) => item.id !== product.id),
     ].slice(0, MAX_PRODUCTS);
-    state.selected.add(product.id);
+    state.selected.set(product.id, product);
     state.drafts.set(product.id, {
       price: String(product.wholesalePrice),
       shipping:
@@ -4589,7 +4591,7 @@ $("oneStopBulkAddPrepBtn")?.addEventListener("click", () => {
         product,
         ...state.imported.filter((x) => x.id !== product.id),
       ].slice(0, MAX_PRODUCTS);
-      state.selected.add(product.id);
+      state.selected.set(product.id, product);
       added += 1;
     } catch {
       /* skip invalid */

@@ -77,7 +77,10 @@ const num = (value) => {
   if (value === null || value === undefined) return null;
   const raw = String(value).trim();
   if (!raw) return null;
-  const parsed = Number(raw.replace(/[^\d.-]/g, ""));
+  const cleaned = raw.replace(/[^\d.-]/g, "");
+  // "문의"처럼 숫자가 없는 값은 0원이 아니라 '모름'(null)이다.
+  if (!/\d/.test(cleaned)) return null;
+  const parsed = Number(cleaned);
   return Number.isFinite(parsed) ? parsed : null;
 };
 

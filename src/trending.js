@@ -253,12 +253,12 @@ async function readSnapshot(cache, url) {
   }
 }
 
-async function writeSnapshot(cache, url, day, ranks) {
+export async function writeSnapshot(cache, url, day, ranks) {
   if (!cache) return;
   try {
     await cache.put(
       new Request(url),
-      new Response(JSON.stringify({ day, ranks }), {
+      new Response(JSON.stringify({ day, ranks: ranks instanceof Map ? Object.fromEntries(ranks) : ranks }), {
         headers: {
           "Content-Type": "application/json; charset=utf-8",
           "Cache-Control": `public, max-age=${SNAPSHOT_TTL_SECONDS}`,
@@ -543,7 +543,8 @@ export async function collectTrending(env = {}, params, options = {}) {
 
   // 오너클랜 100
   if (ownerclanRanked.length) {
-    const ranks = new Map(ownerclanRanked.map((item) => [item.sku, item.rank]));
+    // 스냅샷은 검색어로 거르기 전 전체 순위로 남긴다(검색 결과만 저장되면 다음 날 신규 진입 오판).
+    const ranks = new Map(ownerclanItems.map((item) => [item.sku, item.rank]));
     const baseline = await resolveBaseline(cache, origin, "ownerclan:100", ranks, ctx);
     baselineDays.ownerclan = baseline?.day || null;
     for (const item of ownerclanRanked) {
@@ -594,7 +595,7 @@ export async function collectTrending(env = {}, params, options = {}) {
   // 온채널 사이트 판매랭킹 TOP10 + (검색어가 있으면) 베스트순 목록
   if (onchannelRanked.length) {
     const ranks = new Map(
-      onchannelRanked.map((item) => ["onchannel-" + item.num, item.rank]),
+      onchannelRank.items.map((item) => ["onchannel-" + item.num, item.rank]),
     );
     const baseline = await resolveBaseline(cache, origin, "onchannel:rank", ranks, ctx);
     baselineDays.onchannel = baseline?.day || null;
@@ -1184,8 +1185,9 @@ export function buildRegistrationQueue(products, options = {}) {
       {
         key: "shipping",
         label: "공급사 배송비 확인",
-        ok: product.shippingFee !== null,
-        note: product.shippingFee === null ? "배송비 미확인" : `${product.shippingFee.toLocaleString("ko-KR")}원`,
+        // undefined(필드 누락)도 '미확인'으로 본다(이전엔 toLocaleString TypeError로 큐 전체가 실패).
+        ok: Number.isFinite(product.shippingFee) && product.shippingFee >= 0,
+        note: Number.isFinite(product.shippingFee) ? `${product.shippingFee.toLocaleString("ko-KR")}원` : "배송비 미확인",
       },
       {
         key: "margin",

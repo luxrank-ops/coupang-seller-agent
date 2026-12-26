@@ -33,3 +33,4 @@ test-results/
 artifacts/
 
 .cache/
+wing-done.jsonl

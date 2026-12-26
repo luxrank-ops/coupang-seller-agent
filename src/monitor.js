@@ -29,18 +29,14 @@ export async function checkMonitoredProducts(env = {}, items = [], options = {})
     const id = String(item?.id || item?.url || "");
     const name = String(item?.name || "").trim();
     const url = String(item?.url || "").trim();
-    const prevWholesale =
-      item?.wholesalePrice !== null && item?.wholesalePrice !== undefined
-        ? Number(item.wholesalePrice)
-        : null;
-    const salePrice =
-      item?.salePrice !== null && item?.salePrice !== undefined
-        ? Number(item.salePrice)
-        : null;
-    const shippingFee =
-      item?.shippingFee !== null && item?.shippingFee !== undefined
-        ? Number(item.shippingFee)
-        : 3000;
+    // 빈 문자열·"무료" 같은 값은 0원이 아니라 '모름'으로 본다(거짓 공급가 인상·역마진 누락 방지).
+    const known = (v) =>
+      v === null || v === undefined || String(v).trim() === "" || !Number.isFinite(Number(v))
+        ? null
+        : Number(v);
+    const prevWholesale = known(item?.wholesalePrice);
+    const salePrice = known(item?.salePrice);
+    const shippingFee = known(item?.shippingFee) ?? 3000;
     const feeRate =
       Number.isFinite(Number(item?.coupangFeeRate)) && Number(item.coupangFeeRate) > 0
         ? Number(item.coupangFeeRate) > 1

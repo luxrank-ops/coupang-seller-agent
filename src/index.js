@@ -1,3 +1,4 @@
+import { validate, ComplianceBody, ListingPackBody, WingReportBody, RegisterProductBody } from "./schemas.js";
 import { SOURCES, KEYWORDS } from "../public/lib/sources.js";
 import {
   assessResaleMargin,
@@ -401,7 +402,7 @@ export default {
           domesin,
           ownerclan,
           wing: { ...wing, ...wingNotes(env) },
-          version: "2.0.0",
+          version: "2.1.0",
           warnings:
             authMode(env) === "open"
               ? ["APP_ADMIN_TOKEN 미설정: AI·URL 분석 등 비용 API가 공개 상태입니다."]
@@ -416,7 +417,9 @@ export default {
       }
 
       if (url.pathname === "/api/compliance/check") {
-        const body = await readJson(request);
+        const checked = validate(ComplianceBody, await readJson(request));
+        if (!checked.ok) return json(checked, 400);
+        const body = checked.data;
         const result = checkListingCompliance({
           title: String(body.title || "").slice(0, 300),
           tags: Array.isArray(body.tags) ? body.tags.slice(0, 40).map(String) : [],
@@ -427,8 +430,9 @@ export default {
       }
 
       if (url.pathname === "/api/ai/listing-pack") {
-        const body = await readJson(request);
-        return json(await generateListingPack(body, env));
+        const checked = validate(ListingPackBody, await readJson(request));
+        if (!checked.ok) return json(checked, 400);
+        return json(await generateListingPack(checked.data, env));
       }
 
       if (url.pathname === "/api/supplier-compare") {
@@ -448,8 +452,9 @@ export default {
       }
 
       if (url.pathname === "/api/wing-bridge/report") {
-        const body = await readJson(request);
-        const result = await reportWingJob(env, body);
+        const checked = validate(WingReportBody, await readJson(request));
+        if (!checked.ok) return json(checked, 400);
+        const result = await reportWingJob(env, checked.data);
         return json(result, result.ok ? 200 : result.status || 400);
       }
 
@@ -647,6 +652,8 @@ export default {
 
       if (url.pathname === "/api/register-product") {
         const body = await readJson(request);
+        const checked = validate(RegisterProductBody, body);
+        if (!checked.ok) return json(checked, 400);
         // 쿠팡 최저가가 함께 전달되면 등록 직전에 역마진을 한 번 더 막는다.
         const guard = assessResaleMargin({
           wholesalePrice: body.wholesalePrice,
@@ -672,13 +679,18 @@ export default {
         const actual = calculateUnitEconomics({
           salePrice: body.salePrice,
           wholesalePrice: body.wholesalePrice,
-          shippingFee: body.shippingFee ?? 0,
+          // 배송비 미상은 점검 로직과 같게 3,000원으로 본다(0원으로 보면 적자를 놓침).
+          shippingFee:
+            body.shippingFee === undefined || body.shippingFee === null || body.shippingFee === ""
+              ? 3000
+              : body.shippingFee,
           coupangFeeRate:
             body.coupangFeeRate ?? feeRateForCategory(body.category || body.name || ""),
         });
-        if (body.wholesalePrice === undefined || body.wholesalePrice === null || body.wholesalePrice === "")
+        // fail-closed: 공급가가 숫자가 아니거나 손익을 계산할 수 없으면 등록하지 않는다.
+        if (!(Number(body.wholesalePrice) > 0) || !actual)
           return json(
-            { ok: false, code: "MARGIN_UNKNOWN", error: "공급가(wholesalePrice)를 확인해야 등록할 수 있습니다." },
+            { ok: false, code: "MARGIN_UNKNOWN", error: "공급가·판매가를 확인해야 등록할 수 있습니다(손익 계산 불가)." },
             422,
           );
         if (actual && actual.netProfit <= 0)
